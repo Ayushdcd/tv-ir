@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
         tab(r, "D-pad", new View.OnClickListener() { public void onClick(View v) { showArrows(); } });
         tab(r, "123", new View.OnClickListener() { public void onClick(View v) { showNumbers(); } });
         tab(r, "Keyboard", new View.OnClickListener() { public void onClick(View v) { keyboard("", 1); } });
+        tab(r, "Touchpad", new View.OnClickListener() { public void onClick(View v) { showTouchpad(); } });
         r = row(root, 1.2f);
         Button mic = make(r, "\uD83C\uDFA4 Speak", 0xFF2E5AAC);
         mic.setTextSize(22);
@@ -151,6 +152,45 @@ public class MainActivity extends Activity {
         key(r, "0", 0xE0E08877, KEY, false);
         key(r, "Pre-CH", 0xE0E0C837, KEY, false);
     }
+
+    private void showTouchpad() {
+        stopRepeat();
+        pad.removeAllViews();
+        final TouchpadView area = new TouchpadView(this, new TouchpadView.Listener() {
+            public void gesture(int g) {
+                int[] codes = {0, 0xE0E006F9, 0xE0E08679, 0xE0E0A659, 0xE0E046B9, 0xE0E016E9, 0xE0E01AE5};
+                buzz(pad);
+                stopSpelling();
+                send(codes[g]);
+            }
+            public void move(final int dx, final int dy) { pointer(dx, dy, false); }
+            public void click() { buzz(pad); pointer(0, 0, true); }
+        });
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(KEY);
+        bg.setCornerRadius(dp(24));
+        area.setBackground(bg);
+        pad.addView(area, new LinearLayout.LayoutParams(-1, 0, 4));
+        final CheckBox mouse = new CheckBox(this);
+        mouse.setText("Browser pointer (Wi-Fi). Two-finger tap goes back.");
+        mouse.setTextColor(Color.WHITE);
+        mouse.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton b, boolean on) { area.pointer = on; }
+        });
+        pad.addView(mouse, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void pointer(final int dx, final int dy, final boolean click) {
+        if (tv.host().length() == 0) { say("The pointer needs the TV on Wi-Fi. Tap Set up TV."); return; }
+        net.execute(new Runnable() {
+            public void run() {
+                try { if (click) tv.clickPointer(); else tv.movePointer(dx, dy); }
+                catch (Exception e) { if (click) say("Wi-Fi error: " + e.getMessage()); }
+            }
+        });
+    }
+
+    private void buzz(View v) { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); }
 
     private void setWifi(boolean on) {
         wifi = on;

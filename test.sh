@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 rm -rf build/tests && mkdir -p build/tests
 src=samsung-remote/src/com/ayush/tvremote
-javac -nowarn -d build/tests $src/VoiceCommand.java $src/YouTubeKeys.java tests/com/ayush/tvremote/*.java
+javac -nowarn -d build/tests $(find tests/stubs -name "*.java") $src/VoiceCommand.java $src/YouTubeKeys.java $src/TouchpadView.java tests/com/ayush/tvremote/*.java
 java -cp build/tests com.ayush.tvremote.VoiceCommandTest
 java -cp build/tests com.ayush.tvremote.YouTubeKeysTest
+java -cp build/tests com.ayush.tvremote.TouchpadTest

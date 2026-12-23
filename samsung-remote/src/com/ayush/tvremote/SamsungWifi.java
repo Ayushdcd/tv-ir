@@ -132,6 +132,18 @@ class SamsungWifi {
         send(p);
     }
 
+    /** Pointer movement, for the TV's browser. */
+    void movePointer(int dx, int dy) throws Exception {
+        connect();
+        JSONObject position = new JSONObject().put("x", dx).put("y", dy).put("Time", String.valueOf(System.currentTimeMillis()));
+        send(new JSONObject().put("Cmd", "Move").put("Position", position).put("TypeOfRemote", "ProcessMouseDevice"));
+    }
+
+    void clickPointer() throws Exception {
+        connect();
+        send(new JSONObject().put("Cmd", "LeftClick").put("TypeOfRemote", "ProcessMouseDevice"));
+    }
+
     private void send(JSONObject p) throws Exception {
         String msg = new JSONObject().put("method", "ms.remote.control").put("params", p).toString();
         try {
