@@ -1,0 +1,633 @@
+package com.ayush.tvremote;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.SearchManager;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.speech.RecognizerIntent;
+import android.text.Html;
+import android.net.Uri;
+import java.util.ArrayList;
+import android.content.DialogInterface;
+import android.content.SharedPreferences;
+import android.text.InputType;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.ConsumerIrManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.view.*;
+import android.widget.*;
+
+public class MainActivity extends Activity {
+    private static final int BG = 0xFF121212, KEY = 0xFF25262B, RED = 0xFFC03534;
+    private final Handler handler = new Handler();
+    private ConsumerIrManager ir;
+    private Runnable repeating;
+    private LinearLayout pad;
+    private final ExecutorService net = Executors.newSingleThreadExecutor();
+    private final ExecutorService video = Executors.newSingleThreadExecutor();
+    private SharedPreferences prefs;
+    private SamsungWifi tv;
+    private Button modeButton;
+    private boolean wifi, busy;
+    private volatile Runnable spelling;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        ir = (ConsumerIrManager) getSystemService(CONSUMER_IR_SERVICE);
+        LinearLayout root = column();
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(8), dp(8), dp(8), dp(8));
+        root.setFitsSystemWindows(true);
+
+        prefs = getSharedPreferences("tv", MODE_PRIVATE);
+        tv = new SamsungWifi(prefs);
+        wifi = prefs.getBoolean("wifi", false);
+        LinearLayout r = row(root, 0.8f);
+        modeButton = make(r, wifi ? "Mode: Wi-Fi" : "Mode: IR", 0xFF1C2333);
+        modeButton.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                stopRepeat();
+                setWifi(!wifi);
+                if (wifi && tv.host().length() == 0) setup();
+            }
+        });
+        tab(r, "Set up TV", new View.OnClickListener() { public void onClick(View v) { setup(); } });
+        r = row(root, 1);
+        key(r, "POWER", 0xE0E040BF, RED, false);
+        key(r, "Source", 0xE0E0807F, KEY, false);
+        key(r, "Sleep", 0xE0E0C03F, KEY, false);
+
+        pad = column();
+        root.addView(pad, new LinearLayout.LayoutParams(-1, 0, 3.6f));
+        showArrows();
+
+        r = row(root, 0.8f);
+        tab(r, "D-pad", new View.OnClickListener() { public void onClick(View v) { showArrows(); } });
+        tab(r, "123", new View.OnClickListener() { public void onClick(View v) { showNumbers(); } });
+        tab(r, "Keyboard", new View.OnClickListener() { public void onClick(View v) { keyboard("", 1); } });
+        r = row(root, 0.8f);
+        tab(r, "Voice", new View.OnClickListener() { public void onClick(View v) { listen("en-IN"); } });
+        tab(r, "Play (ML)", new View.OnClickListener() { public void onClick(View v) { listen("ml-IN"); } });
+        tab(r, "Play setup", new View.OnClickListener() { public void onClick(View v) { playSetup(); } });
+
+        r = row(root, 1);
+        key(r, "VOL +", 0xE0E0E01F, KEY, true);
+        key(r, "Mute", 0xE0E0F00F, KEY, false);
+        key(r, "CH \u25B2", 0xE0E048B7, KEY, true);
+        r = row(root, 1);
+        key(r, "VOL \u2212", 0xE0E0D02F, KEY, true);
+        key(r, "Info", 0xE0E0F807, KEY, false);
+        key(r, "CH \u25BC", 0xE0E008F7, KEY, true);
+        r = row(root, 1);
+        key(r, "Return", 0xE0E01AE5, KEY, false);
+        key(r, "Home", 0xE0E09E61, KEY, false);
+        key(r, "Menu", 0xE0E058A7, KEY, false);
+        key(r, "Exit", 0xE0E0B44B, KEY, false);
+        r = row(root, 1);
+        key(r, "\u25C0\u25C0", 0xE0E0A25D, KEY, false);
+        key(r, "\u25B6", 0xE0E0E21D, KEY, false);
+        key(r, "\u275A\u275A", 0xE0E052AD, KEY, false);
+        key(r, "\u25A0", 0xE0E0629D, KEY, false);
+        key(r, "\u25B6\u25B6", 0xE0E012ED, KEY, false);
+        r = row(root, 0.7f);
+        key(r, "", 0xE0E036C9, 0xFFB23B3B, false);
+        key(r, "", 0xE0E028D7, 0xFF3D8F50, false);
+        key(r, "", 0xE0E0A857, 0xFFC49A36, false);
+        key(r, "", 0xE0E06897, 0xFF426FC4, false);
+        setContentView(root);
+
+        if (!wifi && (ir == null || !ir.hasIrEmitter()))
+            Toast.makeText(this, "No IR blaster available on this phone", Toast.LENGTH_LONG).show();
+    }
+
+    private void showArrows() {
+        stopRepeat();
+        pad.removeAllViews();
+        LinearLayout r = row(pad, 1);
+        gap(r); key(r, "\u25B2", 0xE0E006F9, KEY, true); gap(r);
+        r = row(pad, 1);
+        key(r, "\u25C0", 0xE0E0A659, KEY, true);
+        key(r, "OK", 0xE0E016E9, 0xFF3A4A6B, false);
+        key(r, "\u25B6", 0xE0E046B9, KEY, true);
+        r = row(pad, 1);
+        gap(r); key(r, "\u25BC", 0xE0E08679, KEY, true); gap(r);
+    }
+
+    private void showNumbers() {
+        stopRepeat();
+        pad.removeAllViews();
+        int[] n = {0xE0E020DF, 0xE0E0A05F, 0xE0E0609F, 0xE0E010EF, 0xE0E0906F,
+                   0xE0E050AF, 0xE0E030CF, 0xE0E0B04F, 0xE0E0708F};
+        LinearLayout r = null;
+        for (int i = 0; i < 9; i++) {
+            if (i % 3 == 0) r = row(pad, 1);
+            key(r, String.valueOf(i + 1), n[i], KEY, false);
+        }
+        r = row(pad, 1);
+        key(r, "Guide", 0xE0E0F20D, KEY, false);
+        key(r, "0", 0xE0E08877, KEY, false);
+        key(r, "Pre-CH", 0xE0E0C837, KEY, false);
+    }
+
+    private void setWifi(boolean on) {
+        wifi = on;
+        prefs.edit().putBoolean("wifi", on).apply();
+        modeButton.setText(on ? "Mode: Wi-Fi" : "Mode: IR");
+    }
+
+    private void say(final String s) {
+        runOnUiThread(new Runnable() {
+            public void run() { Toast.makeText(MainActivity.this, s, Toast.LENGTH_LONG).show(); }
+        });
+    }
+
+    private void listen(String language) {
+        stopRepeat();
+        stopSpelling();
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language);
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, language.equals("ml-IN") ? "Say what to play" : "Say a TV command");
+        try { startActivityForResult(i, language.equals("ml-IN") ? 2 : 1); }
+        catch (ActivityNotFoundException e) { say("No voice input on this phone. Install or enable the Google app."); }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (result != RESULT_OK || data == null) return;
+        ArrayList<String> heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+        if (heard == null || heard.isEmpty()) return;
+        if (request == 2) youtube(heard.get(0), true);
+        else run(VoiceCommand.parse(heard.get(0)));
+    }
+
+    private void run(String[] c) {
+        String a = c[0], arg = c[1];
+        boolean hasIr = ir != null && ir.hasIrEmitter();
+        if (a.equals("off")) {
+            if (hasIr) sendIr(0xE0E019E6); else send(0xE0E040BF);
+        } else if (a.equals("on")) {
+            if (hasIr) sendIr(0xE0E09966);
+            else net.execute(new Runnable() {
+                public void run() {
+                    try { say(tv.wake() ? "Sent a wake-up signal." : "Connect to the TV once before using this."); }
+                    catch (Exception e) { say(e.getMessage()); }
+                }
+            });
+        } else if (a.equals("volup") || a.equals("voldown")) {
+            List<Integer> keys = new ArrayList<Integer>();
+            for (int i = Integer.parseInt(arg); i > 0; i--) keys.add(a.equals("volup") ? 0xE0E0E01F : 0xE0E0D02F);
+            spell(keys);
+        } else if (a.equals("mute")) send(0xE0E0F00F);
+        else if (a.equals("sleep")) send(0xE0E0C03F);
+        else if (a.equals("source")) send(0xE0E0807F);
+        else if (a.equals("resume")) send(0xE0E0E21D);
+        else if (a.equals("pause")) send(0xE0E052AD);
+        else if (a.equals("stop")) send(0xE0E0629D);
+        else if (a.equals("forward")) send(0xE0E012ED);
+        else if (a.equals("rewind")) send(0xE0E0A25D);
+        else if (a.equals("home")) send(0xE0E09E61);
+        else if (a.equals("back")) send(0xE0E01AE5);
+        else if (a.equals("exit")) send(0xE0E0B44B);
+        else if (a.equals("open")) open(arg, null);
+        else if (a.equals("search_youtube")) youtube(arg, false);
+        else if (a.equals("search_hotstar")) open("hotstar", arg);
+        else if (a.equals("play")) youtube(arg, true);
+        else if (a.equals("type")) typeOnTv(arg, false);
+        else if (a.equals("browser")) browse(null);
+        else if (a.equals("url")) browse("https://" + arg);
+        else if (a.equals("search_browser")) browse("https://www.google.com/search?q=" + Uri.encode(arg));
+    }
+
+    /** Opens an app over the network, then offers to send the query to its keyboard. */
+    private void open(final String app, final String query) {
+        if (tv.host().length() == 0) { say("Opening apps needs the TV on Wi-Fi. Tap Set up TV."); return; }
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    tv.openApp(app.equals("youtube") ? SamsungWifi.YOUTUBE : tv.findApp(app));
+                } catch (Exception e) { say(e.getMessage()); }
+                if (query != null) runOnUiThread(new Runnable() {
+                    public void run() { if (!isFinishing()) keyboard(query, 2); }
+                });
+            }
+        });
+    }
+
+    /** Finds videos on the phone and sends one to the TV. The TV's screen is never navigated. */
+    private void youtube(final String query, final boolean playFirst) {
+        stopSpelling();
+        final String apiKey = prefs.getString("ytkey", "");
+        if (apiKey.length() == 0 || tv.host().length() == 0) {
+            Intent i = new Intent(Intent.ACTION_SEARCH);
+            i.setPackage("com.google.android.youtube");
+            i.putExtra(SearchManager.QUERY, query);
+            try {
+                startActivity(i);
+                say("Pick a video, then tap Cast and choose your TV. For search inside this app, use Play setup and Set up TV.");
+            } catch (ActivityNotFoundException e) { say("Add a key in Play setup, and the TV in Set up TV."); }
+            return;
+        }
+        say("Searching YouTube");
+        video.execute(new Runnable() {
+            public void run() {
+                try {
+                    final List<String[]> found = SamsungWifi.searchYouTube(apiKey, query);
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (isFinishing()) return;
+                            if (playFirst) { cast(found.get(0)[0]); return; }
+                            String[] names = new String[found.size()];
+                            for (int i = 0; i < names.length; i++) {
+                                String[] v = found.get(i);
+                                names[i] = Html.fromHtml(v[1]) + "\n" + Html.fromHtml(v[2]) + "  " + v[3];
+                            }
+                            new AlertDialog.Builder(MainActivity.this).setTitle("Play on TV")
+                                .setItems(names, new DialogInterface.OnClickListener() {
+                                    public void onClick(DialogInterface d, int i) { cast(found.get(i)[0]); }
+                                })
+                                .setNegativeButton("Cancel", null).show();
+                        }
+                    });
+                } catch (Exception e) { say(e.getMessage()); }
+            }
+        });
+    }
+
+    private void cast(final String videoId) {
+        say("Sending to the TV");
+        video.execute(new Runnable() {
+            public void run() {
+                try {
+                    YouTubeCast.play(tv.host(), videoId, new Runnable() {
+                        public void run() {
+                            try { tv.openApp(SamsungWifi.YOUTUBE); } catch (Exception e) { say(e.getMessage()); }
+                        }
+                    });
+                } catch (Exception e) { say("Could not play: " + e.getMessage()); }
+            }
+        });
+    }
+
+    private void playSetup() {
+        LinearLayout form = column();
+        form.setPadding(dp(20), dp(8), dp(20), 0);
+        final EditText key = new EditText(this);
+        key.setHint("YouTube Data API key");
+        key.setSingleLine(true);
+        key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        key.setText(prefs.getString("ytkey", ""));
+        form.addView(key);
+        new AlertDialog.Builder(this).setTitle("Play setup").setView(form)
+            .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) {
+                    prefs.edit().putString("ytkey", key.getText().toString().trim()).apply();
+                }
+            })
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private void keyboard(String text, int mode) {
+        stopRepeat();
+        stopSpelling();
+        if (wifi && tv.host().length() == 0) { say("Tap Set up TV first."); return; }
+        LinearLayout form = column();
+        form.setPadding(dp(20), dp(8), dp(20), 0);
+        TextView help = new TextView(this);
+        help.setText("Finding a video works from any screen. The other two need that keyboard already open on the TV.");
+        form.addView(help);
+        final EditText box = new EditText(this);
+        box.setHint("Letters and spaces");
+        box.setSingleLine(true);
+        box.setText(text);
+        form.addView(box);
+        final RadioGroup target = new RadioGroup(this);
+        String[] labels = {"Find a YouTube video", "Browser / TV keyboard", "YouTube keyboard (arrows)"};
+        for (int i = 0; i < labels.length; i++) {
+            RadioButton b = new RadioButton(this);
+            b.setText(labels[i]);
+            b.setId(i + 1);
+            target.addView(b);
+        }
+        target.check(mode);
+        form.addView(target);
+        final int[] delays = {180, 250, 450};
+        String[] names = {"Fast", "Normal", "Slow"};
+        final RadioGroup speed = new RadioGroup(this);
+        speed.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < delays.length; i++) {
+            RadioButton b = new RadioButton(this);
+            b.setText(names[i]);
+            b.setId(delays[i]);
+            speed.addView(b);
+        }
+        speed.check(prefs.getInt("delay", 250));
+        speed.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            public void onCheckedChanged(RadioGroup g, int id) { prefs.edit().putInt("delay", id).apply(); }
+        });
+        form.addView(speed);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Type on TV").setView(scroll)
+            .setPositiveButton("Search", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { submit(box.getText().toString(), target.getCheckedRadioButtonId(), true); }
+            })
+            .setNeutralButton("Type only", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { submit(box.getText().toString(), target.getCheckedRadioButtonId(), false); }
+            })
+            .setNegativeButton("Cancel", null).create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        box.requestFocus();
+        dialog.show();
+    }
+
+    private void submit(String text, int mode, boolean search) {
+        if (text.trim().length() == 0) return;
+        if (mode == 1) youtube(text.trim(), false);
+        else if (mode == 3) spell(YouTubeKeys.plan(text.trim(), search, (char) 0));
+        else typeOnTv(text, search);
+    }
+
+    private void browse(final String url) {
+        if (tv.host().length() == 0) { say("The browser needs the TV on Wi-Fi. Tap Set up TV."); return; }
+        net.execute(new Runnable() {
+            public void run() {
+                try { tv.openBrowser(url); }
+                catch (Exception e) { say("Could not open the browser: " + e.getMessage()); }
+            }
+        });
+    }
+
+    private void spell(final List<Integer> keys) {
+        stopSpelling();
+        final Runnable next = new Runnable() {
+            int i = 0;
+            public void run() {
+                if (spelling != this) return;
+                if (i >= keys.size()) { spelling = null; return; }
+                send(keys.get(i++));
+                handler.postDelayed(this, prefs.getInt("delay", 250));
+            }
+        };
+        spelling = next;
+        say("Working. Press any button to stop.");
+        if (!wifi) { handler.post(next); return; }
+        // Connect before the first press so that none are dropped.
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    tv.connect();
+                    handler.post(next);
+                } catch (Exception e) { say("Wi-Fi error: " + e.getMessage()); }
+            }
+        });
+    }
+
+    private void stopSpelling() {
+        if (spelling != null) handler.removeCallbacks(spelling);
+        spelling = null;
+    }
+
+    private void typeOnTv(final String text, final boolean done) {
+        if (tv.host().length() == 0) { say("Typing needs the TV on Wi-Fi. Tap Set up TV."); return; }
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    tv.sendText(text);
+                    if (done) { Thread.sleep(600); tv.endText(); }
+                } catch (Exception e) { say("Wi-Fi error: " + e.getMessage()); }
+            }
+        });
+    }
+
+    private void setup() {
+        final EditText ip = new EditText(this);
+        ip.setHint("TV IP address, e.g. 192.168.1.20");
+        ip.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        ip.setText(tv.host());
+        new AlertDialog.Builder(this).setTitle("Samsung TV on this Wi-Fi").setView(ip)
+            .setPositiveButton("Connect", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { pair(ip.getText().toString().trim()); }
+            })
+            .setNeutralButton("Find TV", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { find(); }
+            })
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private void find() {
+        say("Searching. This takes a few seconds.");
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    final List<String[]> list = SamsungWifi.find();
+                    if (list.isEmpty()) { say("No TV found. Check it is on, or type its IP."); return; }
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (isFinishing()) return;
+                            String[] names = new String[list.size()];
+                            for (int i = 0; i < names.length; i++) names[i] = list.get(i)[1] + "\n" + list.get(i)[0];
+                            new AlertDialog.Builder(MainActivity.this).setTitle("Choose your TV")
+                                .setItems(names, new DialogInterface.OnClickListener() {
+                                    public void onClick(DialogInterface d, int i) { pair(list.get(i)[0]); }
+                                }).show();
+                        }
+                    });
+                } catch (Exception e) { say(e.getMessage()); }
+            }
+        });
+    }
+
+    private void pair(final String ip) {
+        setWifi(true);
+        busy = true;
+        say("Connecting. Press Allow on the TV if it asks.");
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    tv.setHost(ip);
+                    tv.connect();
+                    say("Connected");
+                } catch (Exception e) {
+                    say("Could not connect: " + e.getMessage());
+                } finally { done(); }
+            }
+        });
+    }
+
+    private void done() {
+        runOnUiThread(new Runnable() { public void run() { busy = false; } });
+    }
+
+    private void sendWifi(final String name) {
+        if (busy) return;
+        if (tv.host().length() == 0) { say("Tap Set up TV first."); return; }
+        final boolean connecting = !tv.isOpen();
+        if (connecting) busy = true;
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    tv.sendKey(name);
+                } catch (Exception e) {
+                    try {
+                        if (name.equals("KEY_POWER") && tv.wake()) say("Sent a wake-up signal to the TV.");
+                        else say("Wi-Fi error: " + e.getMessage());
+                    } catch (Exception w) { say("Wi-Fi error: " + w.getMessage()); }
+                } finally { if (connecting) done(); }
+            }
+        });
+    }
+
+    private static String keyName(int code) {
+        switch (code) {
+            case 0xE0E040BF: return "KEY_POWER";
+            case 0xE0E0807F: return "KEY_SOURCE";
+            case 0xE0E0C03F: return "KEY_SLEEP";
+            case 0xE0E0E01F: return "KEY_VOLUP";
+            case 0xE0E0D02F: return "KEY_VOLDOWN";
+            case 0xE0E0F00F: return "KEY_MUTE";
+            case 0xE0E048B7: return "KEY_CHUP";
+            case 0xE0E008F7: return "KEY_CHDOWN";
+            case 0xE0E0F807: return "KEY_INFO";
+            case 0xE0E01AE5: return "KEY_RETURN";
+            case 0xE0E09E61: return "KEY_HOME";
+            case 0xE0E058A7: return "KEY_MENU";
+            case 0xE0E0B44B: return "KEY_EXIT";
+            case 0xE0E0A25D: return "KEY_REWIND";
+            case 0xE0E0E21D: return "KEY_PLAY";
+            case 0xE0E052AD: return "KEY_PAUSE";
+            case 0xE0E0629D: return "KEY_STOP";
+            case 0xE0E012ED: return "KEY_FF";
+            case 0xE0E036C9: return "KEY_RED";
+            case 0xE0E028D7: return "KEY_GREEN";
+            case 0xE0E0A857: return "KEY_YELLOW";
+            case 0xE0E06897: return "KEY_CYAN";
+            case 0xE0E006F9: return "KEY_UP";
+            case 0xE0E08679: return "KEY_DOWN";
+            case 0xE0E0A659: return "KEY_LEFT";
+            case 0xE0E046B9: return "KEY_RIGHT";
+            case 0xE0E016E9: return "KEY_ENTER";
+            case 0xE0E020DF: return "KEY_1";
+            case 0xE0E0A05F: return "KEY_2";
+            case 0xE0E0609F: return "KEY_3";
+            case 0xE0E010EF: return "KEY_4";
+            case 0xE0E0906F: return "KEY_5";
+            case 0xE0E050AF: return "KEY_6";
+            case 0xE0E030CF: return "KEY_7";
+            case 0xE0E0B04F: return "KEY_8";
+            case 0xE0E0708F: return "KEY_9";
+            case 0xE0E08877: return "KEY_0";
+            case 0xE0E0F20D: return "KEY_GUIDE";
+            case 0xE0E0C837: return "KEY_PRECH";
+            default: return null;
+        }
+    }
+
+    private void send(int code) {
+        if (wifi) sendWifi(keyName(code)); else sendIr(code);
+    }
+
+    private void sendIr(int code) {
+        if (ir == null || !ir.hasIrEmitter()) return;
+        int[] p = new int[67];
+        p[0] = 4500;
+        p[1] = 4500;
+        for (int i = 0; i < 32; i++) {
+            p[2 + i * 2] = 560;
+            p[3 + i * 2] = ((code >>> (31 - i)) & 1) == 1 ? 1690 : 560;
+        }
+        p[66] = 560;
+        try { ir.transmit(38000, p); } catch (Exception e) {
+            Toast.makeText(this, "IR error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void stopRepeat() {
+        if (repeating != null) handler.removeCallbacks(repeating);
+        repeating = null;
+    }
+
+    @Override
+    protected void onPause() { super.onPause(); stopRepeat(); stopSpelling(); }
+
+    @Override
+    protected void onDestroy() { super.onDestroy();
+        // Closing a TLS socket touches the network, so keep it off the main thread.
+        net.execute(new Runnable() { public void run() { tv.close(); } });
+        net.shutdown();
+        video.shutdownNow();
+    }
+
+    private void key(LinearLayout r, String label, final int code, int color, final boolean repeat) {
+        final Button btn = make(r, label, color);
+        btn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                stopSpelling();
+                send(code);
+            }
+        });
+        if (!repeat) return;
+        btn.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                stopRepeat();
+                repeating = new Runnable() {
+                    public void run() {
+                        if (!btn.isPressed()) { repeating = null; return; }
+                        send(code);
+                        handler.postDelayed(this, 200);
+                    }
+                };
+                handler.post(repeating);
+                return true;
+            }
+        });
+    }
+
+    private void tab(LinearLayout r, String label, View.OnClickListener l) {
+        make(r, label, 0xFF1C2333).setOnClickListener(l);
+    }
+
+    private Button make(LinearLayout r, String label, int color) {
+        Button btn = new Button(this);
+        btn.setText(label);
+        btn.setAllCaps(false);
+        btn.setTextColor(Color.WHITE);
+        btn.setTextSize(17);
+        btn.setPadding(0, 0, 0, 0);
+        btn.setMinHeight(0);
+        btn.setMinimumHeight(0);
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(18));
+        d.setStroke(dp(1), 0xFF44464F);
+        btn.setBackground(d);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        r.addView(btn, lp);
+        return btn;
+    }
+
+    private void gap(LinearLayout r) { r.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1)); }
+
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private LinearLayout row(LinearLayout parent, float weight) {
+        LinearLayout l = new LinearLayout(this);
+        parent.addView(l, new LinearLayout.LayoutParams(-1, 0, weight));
+        return l;
+    }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+}

@@ -1,0 +1,339 @@
+package com.ayush.tvremote;
+
+import android.content.SharedPreferences;
+import android.util.Base64;
+import org.json.JSONObject;
+import java.io.*;
+import java.net.*;
+import java.security.*;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.net.ssl.*;
+
+/** Samsung Tizen remote over the local network (wss, port 8002). */
+class SamsungWifi {
+    private final SharedPreferences prefs;
+    private SSLSocket socket;
+    private DataInputStream in;
+    private OutputStream out;
+    private volatile boolean open;
+    private final BlockingQueue<JSONObject> apps = new LinkedBlockingQueue<JSONObject>();
+    static final String YOUTUBE = "111299001912";
+
+    SamsungWifi(SharedPreferences prefs) { this.prefs = prefs; }
+
+    String host() { return prefs.getString("ip", ""); }
+
+    void setHost(String ip) {
+        close();
+        // An explicit Connect from setup pairs afresh.
+        prefs.edit().putString("ip", ip).remove("token").remove("pin").apply();
+        if (ip.length() == 0) close();
+    }
+
+    static void checkLocal(String ip) throws IOException {
+        if (!ip.matches("\\d{1,3}(\\.\\d{1,3}){3}") || !InetAddress.getByName(ip).isSiteLocalAddress())
+            throw new IOException("Enter the TV's home network IP, like 192.168.1.20");
+    }
+
+    synchronized void connect() throws Exception {
+        if (open) return;
+        close();
+        String ip = host();
+        checkLocal(ip);
+        // The TV uses a self-signed certificate: remember it on first use and require the same one later.
+        X509TrustManager tm = new X509TrustManager() {
+            public void checkClientTrusted(X509Certificate[] c, String a) {}
+            public void checkServerTrusted(X509Certificate[] c, String a) throws CertificateException {
+                try {
+                    String fp = Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(c[0].getEncoded()), Base64.NO_WRAP);
+                    String pin = prefs.getString("pin", null);
+                    if (pin == null) prefs.edit().putString("pin", fp).apply();
+                    else if (!pin.equals(fp)) throw new CertificateException("TV certificate changed. Use Set up TV again.");
+                } catch (NoSuchAlgorithmException e) { throw new CertificateException(e); }
+            }
+            public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+        };
+        SSLContext ctx = SSLContext.getInstance("TLS");
+        ctx.init(null, new TrustManager[]{tm}, null);
+        Socket plain = new Socket();
+        plain.connect(new InetSocketAddress(ip, 8002), 4000);
+        socket = (SSLSocket) ctx.getSocketFactory().createSocket(plain, ip, 8002, true);
+        socket.setSoTimeout(30000);
+        socket.startHandshake();
+        in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+        out = socket.getOutputStream();
+
+        byte[] nonce = new byte[16];
+        new SecureRandom().nextBytes(nonce);
+        String name = Base64.encodeToString("Sam TV Remote".getBytes("UTF-8"), Base64.NO_WRAP);
+        String path = "/api/v2/channels/samsung.remote.control?name=" + URLEncoder.encode(name, "UTF-8");
+        String token = prefs.getString("token", null);
+        if (token != null) path += "&token=" + URLEncoder.encode(token, "UTF-8");
+        out.write(("GET " + path + " HTTP/1.1\r\nHost: " + ip + ":8002\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                + "Sec-WebSocket-Key: " + Base64.encodeToString(nonce, Base64.NO_WRAP)
+                + "\r\nSec-WebSocket-Version: 13\r\n\r\n").getBytes("UTF-8"));
+        out.flush();
+        String status = line();
+        if (!status.contains(" 101")) throw new IOException("TV refused the connection: " + status);
+        while (line().length() > 0) {}
+
+        while (true) {
+            String msg = readText();
+            JSONObject o = new JSONObject(msg);
+            String event = o.optString("event");
+            if (event.equals("ms.channel.connect")) {
+                JSONObject data = o.optJSONObject("data");
+                if (data != null && data.has("token")) prefs.edit().putString("token", data.getString("token")).apply();
+                break;
+            }
+            if (event.equals("ms.channel.unauthorized")) throw new IOException("The TV denied access. Allow this app in the TV's device settings.");
+            if (event.equals("ms.channel.timeOut")) throw new IOException("No one pressed Allow on the TV.");
+        }
+        socket.setSoTimeout(0);
+        open = true;
+        final DataInputStream stream = in;
+        final SSLSocket current = socket;
+        Thread reader = new Thread() {
+            public void run() {
+                try {
+                    while (true) {
+                        String m = readText();
+                        if (m.contains("ed.installedApp.get")) try { apps.offer(new JSONObject(m)); } catch (Exception ignored) {}
+                    }
+                } catch (Exception e) {
+                    if (current == socket) open = false;
+                    try { current.close(); } catch (IOException ignored) {}
+                }
+            }
+        };
+        reader.setDaemon(true);
+        reader.start();
+        fetchMac(ip);
+    }
+
+    boolean isOpen() { return open; }
+
+    void sendKey(String key) throws Exception {
+        connect();
+        JSONObject p = new JSONObject();
+        p.put("Cmd", "Click").put("DataOfCmd", key).put("Option", "false").put("TypeOfRemote", "SendRemoteKey");
+        send(p);
+    }
+
+    /** Puts text into the input box that is open on the TV. */
+    void sendText(String text) throws Exception {
+        connect();
+        JSONObject p = new JSONObject();
+        p.put("Cmd", Base64.encodeToString(text.getBytes("UTF-8"), Base64.NO_WRAP))
+                .put("DataOfCmd", "base64").put("TypeOfRemote", "SendInputString");
+        send(p);
+    }
+
+    private void send(JSONObject p) throws Exception {
+        String msg = new JSONObject().put("method", "ms.remote.control").put("params", p).toString();
+        try {
+            frame(1, msg.getBytes("UTF-8"));
+        } catch (IOException e) {
+            close();
+            throw e;
+        }
+    }
+
+    /** App ID from the TV's own list of installed apps. */
+    String findApp(String name) throws Exception {
+        connect();
+        apps.clear();
+        emit("ed.installedApp.get", null);
+        JSONObject reply = apps.poll(5, TimeUnit.SECONDS);
+        if (reply != null) {
+            org.json.JSONArray list = reply.getJSONObject("data").getJSONArray("data");
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject a = list.getJSONObject(i);
+                if (a.optString("name").toLowerCase(Locale.ROOT).contains(name)) return a.getString("appId");
+            }
+        }
+        throw new IOException("Could not find " + name + " on the TV. Open it from Home.");
+    }
+
+    void openApp(String id) throws Exception {
+        int code = http("POST", 8001, "/api/v2/applications/" + id, null);
+        if (code / 100 != 2) throw new IOException("TV would not open the app (" + code + ")");
+    }
+
+    /** Finishes text entry on the TV's own keyboard (Done / Go). */
+    void endText() throws Exception {
+        connect();
+        send(new JSONObject().put("TypeOfRemote", "SendInputEnd"));
+    }
+
+    /** Opens the TV's web browser, at url if one is given. */
+    void openBrowser(String url) throws Exception {
+        try { http("DELETE", 8001, "/api/v2/applications/org.tizen.browser", null); Thread.sleep(1500); }
+        catch (IOException ignored) {}
+        connect();
+        JSONObject data = new JSONObject().put("appId", "org.tizen.browser").put("action_type", "NATIVE_LAUNCH");
+        if (url != null) data.put("metaTag", url);
+        emit("ed.apps.launch", data);
+    }
+
+    private void emit(String event, JSONObject data) throws Exception {
+        JSONObject p = new JSONObject().put("event", event).put("to", "host");
+        if (data != null) p.put("data", data);
+        frame(1, new JSONObject().put("method", "ms.channel.emit").put("params", p).toString().getBytes("UTF-8"));
+    }
+
+    private int http(String method, int port, String path, String body) throws Exception {
+        checkLocal(host());
+        HttpURLConnection c = (HttpURLConnection) new URL("http://" + host() + ":" + port + path).openConnection();
+        c.setConnectTimeout(4000);
+        c.setReadTimeout(6000);
+        c.setRequestMethod(method);
+        try {
+            if (port == 8080) c.setRequestProperty("Origin", "https://www.youtube.com");
+            if (body != null) {
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
+                c.getOutputStream().write(body.getBytes("UTF-8"));
+            }
+            return c.getResponseCode();
+        } finally { c.disconnect(); }
+    }
+
+    /** YouTube results as {videoId, title, channel, date}. */
+    static List<String[]> searchYouTube(String apiKey, String query) throws Exception {
+        URL u = new URL("https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=8&regionCode=IN&q="
+                + URLEncoder.encode(query, "UTF-8") + "&key=" + URLEncoder.encode(apiKey, "UTF-8"));
+        HttpURLConnection c = (HttpURLConnection) u.openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(8000);
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("YouTube search failed (" + code + "). Check your API key.");
+            BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+            StringBuilder s = new StringBuilder();
+            String l;
+            while ((l = r.readLine()) != null) s.append(l);
+            org.json.JSONArray items = new JSONObject(s.toString()).getJSONArray("items");
+            List<String[]> out = new ArrayList<String[]>();
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject v = items.getJSONObject(i), n = v.getJSONObject("snippet");
+                String date = n.optString("publishedAt");
+                out.add(new String[]{v.getJSONObject("id").getString("videoId"), n.getString("title"),
+                        n.optString("channelTitle"), date.length() >= 10 ? date.substring(0, 10) : date});
+            }
+            if (out.isEmpty()) throw new IOException("No video found");
+            return out;
+        } finally { c.disconnect(); }
+    }
+
+    void close() {
+        open = false;
+        try { if (socket != null) socket.close(); } catch (IOException ignored) {}
+    }
+
+    private String line() throws IOException {
+        StringBuilder s = new StringBuilder();
+        int c;
+        while ((c = in.read()) != '\n') {
+            if (c < 0 || s.length() > 4096) throw new IOException("Connection closed");
+            if (c != '\r') s.append((char) c);
+        }
+        return s.toString();
+    }
+
+    private String readText() throws IOException {
+        ByteArrayOutputStream text = new ByteArrayOutputStream();
+        while (true) {
+            int b0 = in.readUnsignedByte(), b1 = in.readUnsignedByte();
+            long len = b1 & 0x7F;
+            if (len == 126) len = in.readUnsignedShort();
+            else if (len == 127) len = in.readLong();
+            if (len < 0 || len > 1 << 20) throw new IOException("Bad message");
+            byte[] data = new byte[(int) len];
+            in.readFully(data);
+            int op = b0 & 0x0F;
+            if (op == 8) throw new IOException("TV closed the connection");
+            if (op == 9) { frame(10, data); continue; }
+            if (op == 10) continue;
+            text.write(data);
+            if ((b0 & 0x80) != 0) return text.toString("UTF-8");
+        }
+    }
+
+    private void frame(int opcode, byte[] data) throws IOException {
+        ByteArrayOutputStream f = new ByteArrayOutputStream();
+        f.write(0x80 | opcode);
+        if (data.length < 126) f.write(0x80 | data.length);
+        else { f.write(0x80 | 126); f.write(data.length >> 8); f.write(data.length & 0xFF); }
+        byte[] mask = new byte[4];
+        new SecureRandom().nextBytes(mask);
+        f.write(mask);
+        for (int i = 0; i < data.length; i++) f.write(data[i] ^ mask[i % 4]);
+        OutputStream o = out;
+        synchronized (o) { o.write(f.toByteArray()); o.flush(); }
+    }
+
+    private static JSONObject info(String ip, int timeout) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL("http://" + ip + ":8001/api/v2/").openConnection();
+        c.setConnectTimeout(timeout);
+        c.setReadTimeout(timeout * 2);
+        try {
+            BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+            StringBuilder s = new StringBuilder();
+            String l;
+            while ((l = r.readLine()) != null && s.length() < 100000) s.append(l);
+            return new JSONObject(s.toString());
+        } finally { c.disconnect(); }
+    }
+
+    private void fetchMac(String ip) {
+        try {
+            String mac = info(ip, 1500).getJSONObject("device").optString("wifiMac");
+            if (mac.length() > 0) prefs.edit().putString("mac", mac).apply();
+        } catch (Exception ignored) {}
+    }
+
+    /** Wake-on-LAN, using the address remembered from an earlier connection. */
+    boolean wake() throws Exception {
+        String[] parts = prefs.getString("mac", "").split("[:-]");
+        if (parts.length != 6) return false;
+        byte[] packet = new byte[102];
+        for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
+        for (int i = 6; i < 102; i++) packet[i] = (byte) Integer.parseInt(parts[i % 6], 16);
+        DatagramSocket s = new DatagramSocket();
+        try {
+            s.setBroadcast(true);
+            s.send(new DatagramPacket(packet, packet.length, InetAddress.getByName("255.255.255.255"), 9));
+        } finally { s.close(); }
+        return true;
+    }
+
+    /** Looks for Samsung TVs on the phone's Wi-Fi subnet. Returns {ip, name} pairs. */
+    static List<String[]> find() throws Exception {
+        String own = null;
+        for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+            if (!n.getName().startsWith("wlan")) continue;
+            for (InetAddress a : Collections.list(n.getInetAddresses()))
+                if (a instanceof Inet4Address && a.isSiteLocalAddress()) own = a.getHostAddress();
+        }
+        if (own == null) throw new IOException("Connect the phone to Wi-Fi first.");
+        final String base = own.substring(0, own.lastIndexOf('.') + 1);
+        final List<String[]> found = Collections.synchronizedList(new ArrayList<String[]>());
+        ExecutorService pool = Executors.newFixedThreadPool(48);
+        for (int i = 1; i < 255; i++) {
+            final String ip = base + i;
+            pool.execute(new Runnable() {
+                public void run() {
+                    try { found.add(new String[]{ip, info(ip, 800).optString("name", "Samsung TV")}); }
+                    catch (Exception ignored) {}
+                }
+            });
+        }
+        pool.shutdown();
+        pool.awaitTermination(30, TimeUnit.SECONDS);
+        return new ArrayList<String[]>(found);
+    }
+}
