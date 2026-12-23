@@ -13,6 +13,9 @@ import java.util.ArrayList;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.text.InputType;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.inputmethod.EditorInfo;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -346,6 +349,21 @@ public class MainActivity extends Activity {
         }
         target.check(mode);
         form.addView(target);
+        // With the TV's own keyboard open, text appears on the TV while it is typed here.
+        final Runnable live = new Runnable() {
+            public void run() {
+                if (target.getCheckedRadioButtonId() == 2 && tv.host().length() > 0) typeOnTv(box.getText().toString(), false);
+            }
+        };
+        box.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                handler.removeCallbacks(live);
+                handler.postDelayed(live, 300);
+            }
+        });
+        box.setImeOptions(EditorInfo.IME_ACTION_DONE);
         final int[] delays = {180, 250, 450};
         String[] names = {"Fast", "Normal", "Slow"};
         final RadioGroup speed = new RadioGroup(this);
@@ -363,7 +381,7 @@ public class MainActivity extends Activity {
         form.addView(speed);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Type on TV").setView(scroll)
+        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Type on TV").setView(scroll)
             .setPositiveButton("Search", new DialogInterface.OnClickListener() {
                 public void onClick(DialogInterface d, int w) { submit(box.getText().toString(), target.getCheckedRadioButtonId(), true); }
             })
@@ -372,6 +390,18 @@ public class MainActivity extends Activity {
             })
             .setNegativeButton("Cancel", null).create();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        box.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            public boolean onEditorAction(TextView v, int action, KeyEvent event) {
+                if (action != EditorInfo.IME_ACTION_DONE) return false;
+                handler.removeCallbacks(live);
+                submit(box.getText().toString(), target.getCheckedRadioButtonId(), true);
+                dialog.dismiss();
+                return true;
+            }
+        });
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            public void onDismiss(DialogInterface d) { handler.removeCallbacks(live); }
+        });
         box.requestFocus();
         dialog.show();
     }
