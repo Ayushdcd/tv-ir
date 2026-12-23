@@ -368,17 +368,47 @@ class SamsungWifi {
         } catch (Exception ignored) {}
     }
 
-    /** Wake-on-LAN, using the address remembered from an earlier connection. */
-    boolean wake() throws Exception {
-        String[] parts = prefs.getString("mac", "").split("[:-]");
-        if (parts.length != 6) return false;
+    /** True if the TV answers on the network. */
+    boolean reachable(int timeout) {
+        try { checkLocal(host()); info(host(), timeout); return true; }
+        catch (Exception e) { return false; }
+    }
+
+    static byte[] magicPacket(String mac) {
+        String[] parts = mac.trim().split("[:-]");
+        if (parts.length != 6) return null;
         byte[] packet = new byte[102];
         for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
-        for (int i = 6; i < 102; i++) packet[i] = (byte) Integer.parseInt(parts[i % 6], 16);
+        try {
+            for (int i = 6; i < 102; i++) packet[i] = (byte) Integer.parseInt(parts[i % 6], 16);
+        } catch (NumberFormatException e) { return null; }
+        return packet;
+    }
+
+    /** Wake-on-LAN to the Wi-Fi and wired addresses, three times. False if no address is known. */
+    boolean wake() throws Exception {
+        List<byte[]> packets = new ArrayList<byte[]>();
+        for (String key : new String[]{"mac", "wiredMac"}) {
+            byte[] p = magicPacket(prefs.getString(key, ""));
+            if (p != null) packets.add(p);
+        }
+        if (packets.isEmpty()) return false;
+        List<InetAddress> targets = new ArrayList<InetAddress>();
+        targets.add(InetAddress.getByName("255.255.255.255"));
+        String ip = host();
+        // The subnet's broadcast address, assuming a home /24 network.
+        if (ip.lastIndexOf('.') > 0) targets.add(InetAddress.getByName(ip.substring(0, ip.lastIndexOf('.') + 1) + "255"));
         DatagramSocket s = new DatagramSocket();
         try {
             s.setBroadcast(true);
-            s.send(new DatagramPacket(packet, packet.length, InetAddress.getByName("255.255.255.255"), 9));
+            for (int round = 0; round < 3; round++) {
+                for (byte[] packet : packets)
+                    for (InetAddress to : targets)
+                        for (int port : new int[]{9, 7})
+                            try { s.send(new DatagramPacket(packet, packet.length, to, port)); }
+                            catch (IOException ignored) {}
+                if (round < 2) Thread.sleep(300);
+            }
         } finally { s.close(); }
         return true;
     }

@@ -515,9 +515,41 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() { public void run() { busy = false; } });
     }
 
+    /** POWER in Wi-Fi mode: use the connection if there is one, else Wake-on-LAN, else IR. */
+    private void power() {
+        if (busy) return;
+        busy = true;
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    if (tv.isOpen() || tv.reachable(1500)) { tv.sendKey("KEY_POWER"); return; }
+                    boolean woke = tv.wake();
+                    if (woke) {
+                        say("Waking the TV");
+                        long end = System.currentTimeMillis() + 5000;
+                        while (System.currentTimeMillis() < end) {
+                            if (tv.reachable(800)) { tv.connect(); return; }
+                            Thread.sleep(400);
+                        }
+                    }
+                    // After a wake-up try, send the "on" code: a toggle could switch a slow-starting TV off again.
+                    final int code = woke ? 0xE0E09966 : 0xE0E040BF;
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (ir != null && ir.hasIrEmitter()) { sendIr(code); say("No answer over Wi-Fi, so sent IR."); }
+                            else say("The TV did not answer.");
+                        }
+                    });
+                } catch (Exception e) { say("Wi-Fi error: " + e.getMessage()); }
+                finally { done(); }
+            }
+        });
+    }
+
     private void sendWifi(final String name) {
         if (busy) return;
         if (tv.host().length() == 0) { say("Tap Set up TV first."); return; }
+        if (name.equals("KEY_POWER")) { power(); return; }
         final boolean connecting = !tv.isOpen();
         if (connecting) busy = true;
         net.execute(new Runnable() {
@@ -525,10 +557,7 @@ public class MainActivity extends Activity {
                 try {
                     tv.sendKey(name);
                 } catch (Exception e) {
-                    try {
-                        if (name.equals("KEY_POWER") && tv.wake()) say("Sent a wake-up signal to the TV.");
-                        else say("Wi-Fi error: " + e.getMessage());
-                    } catch (Exception w) { say("Wi-Fi error: " + w.getMessage()); }
+                    say("Wi-Fi error: " + e.getMessage());
                 } finally { if (connecting) done(); }
             }
         });
