@@ -2,6 +2,7 @@ package com.ayush.tvremote;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.net.wifi.WifiManager;
 import android.app.SearchManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -439,9 +440,25 @@ public class MainActivity extends Activity {
         ip.setHint("TV IP address, e.g. 192.168.1.20");
         ip.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         ip.setText(tv.host());
-        new AlertDialog.Builder(this).setTitle("Samsung TV on this Wi-Fi").setView(ip)
+        final EditText wired = new EditText(this);
+        wired.setHint("Wired MAC, only if the TV uses a cable");
+        wired.setSingleLine(true);
+        wired.setText(prefs.getString("wiredMac", ""));
+        LinearLayout form = column();
+        form.setPadding(dp(20), dp(8), dp(20), 0);
+        form.addView(ip);
+        form.addView(wired);
+        if (prefs.getString("model", "").length() > 0) {
+            TextView model = new TextView(this);
+            model.setText("Connected model: " + prefs.getString("model", ""));
+            form.addView(model);
+        }
+        new AlertDialog.Builder(this).setTitle("Samsung TV on this Wi-Fi").setView(form)
             .setPositiveButton("Connect", new DialogInterface.OnClickListener() {
-                public void onClick(DialogInterface d, int w) { pair(ip.getText().toString().trim()); }
+                public void onClick(DialogInterface d, int w) {
+                    prefs.edit().putString("wiredMac", wired.getText().toString().trim()).apply();
+                    pair(ip.getText().toString().trim());
+                }
             })
             .setNeutralButton("Find TV", new DialogInterface.OnClickListener() {
                 public void onClick(DialogInterface d, int w) { find(); }
@@ -453,7 +470,11 @@ public class MainActivity extends Activity {
         say("Searching. This takes a few seconds.");
         net.execute(new Runnable() {
             public void run() {
+                // Android drops multicast replies unless this lock is held.
+                WifiManager.MulticastLock lock = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE))
+                        .createMulticastLock("tv-search");
                 try {
+                    lock.acquire();
                     final List<String[]> list = SamsungWifi.find();
                     if (list.isEmpty()) { say("No TV found. Check it is on, or type its IP."); return; }
                     runOnUiThread(new Runnable() {
@@ -468,6 +489,7 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (Exception e) { say(e.getMessage()); }
+                finally { if (lock.isHeld()) lock.release(); }
             }
         });
     }

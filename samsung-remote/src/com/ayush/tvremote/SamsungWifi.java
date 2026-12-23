@@ -111,7 +111,7 @@ class SamsungWifi {
         };
         reader.setDaemon(true);
         reader.start();
-        fetchMac(ip);
+        fetchInfo(ip);
     }
 
     boolean isOpen() { return open; }
@@ -352,10 +352,19 @@ class SamsungWifi {
         } finally { c.disconnect(); }
     }
 
-    private void fetchMac(String ip) {
+    private static String label(JSONObject info) {
+        JSONObject d = info.optJSONObject("device");
+        if (d == null) return info.optString("name", "Samsung TV");
+        return d.optString("name", "Samsung TV") + " " + d.optString("modelName");
+    }
+
+    /** Remembers the TV's MAC address, model and ID. */
+    private void fetchInfo(String ip) {
         try {
-            String mac = info(ip, 1500).getJSONObject("device").optString("wifiMac");
-            if (mac.length() > 0) prefs.edit().putString("mac", mac).apply();
+            JSONObject d = info(ip, 1500).getJSONObject("device");
+            SharedPreferences.Editor e = prefs.edit();
+            if (d.optString("wifiMac").length() > 0) e.putString("mac", d.optString("wifiMac"));
+            e.putString("model", d.optString("modelName")).putString("id", d.optString("id")).apply();
         } catch (Exception ignored) {}
     }
 
@@ -374,8 +383,15 @@ class SamsungWifi {
         return true;
     }
 
-    /** Looks for Samsung TVs on the phone's Wi-Fi subnet. Returns {ip, name} pairs. */
+    /** Looks for Samsung TVs: SSDP first, then every address on the subnet. Returns {ip, name} pairs. */
     static List<String[]> find() throws Exception {
+        List<String[]> quick = new ArrayList<String[]>();
+        try {
+            for (String ip : Ssdp.search(3000)) {
+                try { quick.add(new String[]{ip, label(info(ip, 1500))}); } catch (Exception ignored) {}
+            }
+        } catch (IOException ignored) {}
+        if (!quick.isEmpty()) return quick;
         String own = null;
         for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
             if (!n.getName().startsWith("wlan")) continue;
@@ -390,7 +406,7 @@ class SamsungWifi {
             final String ip = base + i;
             pool.execute(new Runnable() {
                 public void run() {
-                    try { found.add(new String[]{ip, info(ip, 800).optString("name", "Samsung TV")}); }
+                    try { found.add(new String[]{ip, label(info(ip, 800))}); }
                     catch (Exception ignored) {}
                 }
             });
