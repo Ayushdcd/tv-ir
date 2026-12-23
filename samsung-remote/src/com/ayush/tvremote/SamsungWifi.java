@@ -38,7 +38,10 @@ class SamsungWifi {
             throw new IOException("Enter the TV's home network IP, like 192.168.1.20");
     }
 
-    synchronized void connect() throws Exception {
+    synchronized void connect() throws Exception { connect(4000, 30000); }
+
+    /** Short limits are for key presses that can fall back to IR; long ones leave time to press Allow. */
+    synchronized void connect(int connectMillis, int replyMillis) throws Exception {
         if (open) return;
         close();
         String ip = host();
@@ -59,9 +62,9 @@ class SamsungWifi {
         SSLContext ctx = SSLContext.getInstance("TLS");
         ctx.init(null, new TrustManager[]{tm}, null);
         Socket plain = new Socket();
-        plain.connect(new InetSocketAddress(ip, 8002), 4000);
+        plain.connect(new InetSocketAddress(ip, 8002), connectMillis);
         socket = (SSLSocket) ctx.getSocketFactory().createSocket(plain, ip, 8002, true);
-        socket.setSoTimeout(30000);
+        socket.setSoTimeout(replyMillis);
         socket.startHandshake();
         in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         out = socket.getOutputStream();
@@ -115,6 +118,9 @@ class SamsungWifi {
     }
 
     boolean isOpen() { return open; }
+
+    /** True once the TV has given this phone a pairing token or certificate. */
+    boolean paired() { return prefs.getString("pin", null) != null; }
 
     void sendKey(String key) throws Exception {
         connect();

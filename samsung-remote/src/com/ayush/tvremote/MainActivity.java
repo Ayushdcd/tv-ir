@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private SamsungWifi tv;
     private Button modeButton;
     private boolean wifi, busy;
+    private volatile long irUntil;
     private volatile Runnable spelling;
     private Runnable routine;
 
@@ -46,14 +47,18 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         ir = (ConsumerIrManager) getSystemService(CONSUMER_IR_SERVICE);
+        prefs = getSharedPreferences("tv", MODE_PRIVATE);
+        tv = new SamsungWifi(prefs);
+        wifi = prefs.getBoolean("wifi", false);
+        buildUi();
+    }
+
+    void buildUi() {
         LinearLayout root = column();
         root.setBackgroundColor(BG);
         root.setPadding(dp(8), dp(8), dp(8), dp(8));
         root.setFitsSystemWindows(true);
 
-        prefs = getSharedPreferences("tv", MODE_PRIVATE);
-        tv = new SamsungWifi(prefs);
-        wifi = prefs.getBoolean("wifi", false);
         LinearLayout r = row(root, 0.8f);
         modeButton = make(r, wifi ? "Mode: Wi-Fi" : "Mode: IR", 0xFF1C2333);
         modeButton.setOnClickListener(new View.OnClickListener() {
@@ -197,7 +202,33 @@ public class MainActivity extends Activity {
     private void setWifi(boolean on) {
         wifi = on;
         prefs.edit().putBoolean("wifi", on).apply();
-        modeButton.setText(on ? "Mode: Wi-Fi" : "Mode: IR");
+        irUntil = 0;
+        badge(false);
+    }
+
+    /** Shows on the mode button when key presses are going over IR instead of Wi-Fi. */
+    private void badge(final boolean fallback) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                if (modeButton != null) modeButton.setText(!wifi ? "Mode: IR" : fallback ? "Wi-Fi (IR Fallback)" : "Mode: Wi-Fi");
+            }
+        });
+    }
+
+    /** The phone's volume buttons control the TV while the remote is open. */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN)
+            return super.onKeyDown(keyCode, event);
+        stopSpelling();
+        send(keyCode == KeyEvent.KEYCODE_VOLUME_UP ? 0xE0E0E01F : 0xE0E0D02F);
+        return true;
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return true;
+        return super.onKeyUp(keyCode, event);
     }
 
     private void say(final String s) {
@@ -206,7 +237,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void listen(String language) {
+    void listen(String language) {
         stopRepeat();
         stopSpelling();
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -290,7 +321,7 @@ public class MainActivity extends Activity {
         } else if (a.equals("hdmi")) {
             // Direct HDMI keys exist only over Wi-Fi.
             if (tv.host().length() == 0) say("HDMI selection needs the TV on Wi-Fi. Tap Set up TV.");
-            else sendWifi("KEY_HDMI" + arg);
+            else sendWifi("KEY_HDMI" + arg, 0);
         } else if (a.equals("mute")) send(0xE0E0F00F);
         else if (a.equals("sleep")) send(0xE0E0C03F);
         else if (a.equals("source")) send(0xE0E0807F);
@@ -667,7 +698,13 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void sendWifi(final String name) {
+    private void sendWifi(final String name, final int irCode) {
+        final boolean canUseIr = irCode != 0 && ir != null && ir.hasIrEmitter();
+        // After a failure, stay on IR for a while instead of making every press wait again.
+        if (canUseIr && !name.equals("KEY_POWER") && !tv.isOpen() && System.currentTimeMillis() < irUntil) {
+            sendIr(irCode);
+            return;
+        }
         if (busy) return;
         if (tv.host().length() == 0) { say("Tap Set up TV first."); return; }
         if (name.equals("KEY_POWER")) { power(); return; }
@@ -676,9 +713,15 @@ public class MainActivity extends Activity {
         net.execute(new Runnable() {
             public void run() {
                 try {
+                    if (canUseIr && tv.paired()) tv.connect(1500, 1500);
                     tv.sendKey(name);
+                    badge(false);
                 } catch (Exception e) {
-                    say("Wi-Fi error: " + e.getMessage());
+                    if (canUseIr) {
+                        irUntil = System.currentTimeMillis() + 10000;
+                        badge(true);
+                        runOnUiThread(new Runnable() { public void run() { sendIr(irCode); } });
+                    } else say("Wi-Fi error: " + e.getMessage());
                 } finally { if (connecting) done(); }
             }
         });
@@ -730,7 +773,7 @@ public class MainActivity extends Activity {
     }
 
     private void send(int code) {
-        if (wifi) sendWifi(keyName(code)); else sendIr(code);
+        if (wifi) sendWifi(keyName(code), code); else sendIr(code);
     }
 
     private void sendIr(int code) {
@@ -764,11 +807,11 @@ public class MainActivity extends Activity {
         video.shutdownNow();
     }
 
-    private void key(LinearLayout r, String label, final int code, int color, final boolean repeat) {
+    void key(LinearLayout r, String label, final int code, int color, final boolean repeat) {
         final Button btn = make(r, label, color);
         btn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                buzz(v);
                 stopSpelling();
                 routine = null;
                 send(code);
@@ -795,7 +838,7 @@ public class MainActivity extends Activity {
         make(r, label, 0xFF1C2333).setOnClickListener(l);
     }
 
-    private Button make(LinearLayout r, String label, int color) {
+    Button make(LinearLayout r, String label, int color) {
         Button btn = new Button(this);
         btn.setText(label);
         btn.setAllCaps(false);
@@ -817,17 +860,17 @@ public class MainActivity extends Activity {
 
     private void gap(LinearLayout r) { r.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1)); }
 
-    private LinearLayout column() {
+    LinearLayout column() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         return l;
     }
 
-    private LinearLayout row(LinearLayout parent, float weight) {
+    LinearLayout row(LinearLayout parent, float weight) {
         LinearLayout l = new LinearLayout(this);
         parent.addView(l, new LinearLayout.LayoutParams(-1, 0, weight));
         return l;
     }
 
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }

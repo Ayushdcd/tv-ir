@@ -13,7 +13,7 @@ pass=${KEYSTORE_PASS:-android}
   -keyalg RSA -keysize 2048 -validity 10000 -dname CN=TvRemote
 out=$root/build/$app
 rm -rf "$out"; mkdir -p "$out/obj"
-javac -nowarn -source 8 -target 8 -bootclasspath "$jar" -d "$out/obj" $(find "$root/$app/src" -name '*.java')
+javac -nowarn -source 8 -target 8 -bootclasspath "$jar" -sourcepath "$root/stubs" -implicit:none -d "$out/obj" $(find "$root/$app/src" -name '*.java')
 if command -v d8 >/dev/null; then
   d8 --min-api 21 --lib "$jar" --output "$out" $(find "$out/obj" -name '*.class')
 else

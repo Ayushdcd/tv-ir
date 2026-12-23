@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ayush.tvremote" android:versionCode="11" android:versionName="4.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ayush.tvremote" android:versionCode="12" android:versionName="5.0">
   <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33"/>
   <uses-permission android:name="android.permission.TRANSMIT_IR"/>
   <uses-permission android:name="android.permission.INTERNET"/>
@@ -14,5 +14,15 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+    <activity android:name=".QuickActivity" android:exported="false" android:excludeFromRecents="true"
+        android:taskAffinity="" android:screenOrientation="portrait"
+        android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"/>
+    <service android:name=".QuickTile" android:exported="true" android:label="Sam TV Quick Remote"
+        android:icon="@android:drawable/ic_menu_compass"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE"/>
+      </intent-filter>
+    </service>
   </application>
 </manifest>

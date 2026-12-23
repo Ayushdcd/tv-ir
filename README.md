@@ -4,7 +4,7 @@ Two small Android remote apps written in plain Java, with no third-party librari
 
 | Folder | App |
 | --- | --- |
-| `samsung-remote` | Samsung TV remote: IR and Wi-Fi control, voice commands, typing, YouTube playback (v4.1) |
+| `samsung-remote` | Samsung TV remote: IR and Wi-Fi control, voice commands, typing, YouTube playback (v5.0) |
 | `bpl-remote` | Power-code finder for a BPL TV over IR (NEC codes; not confirmed for BPL) |
 
 ## Build
@@ -35,6 +35,18 @@ To update an already installed app, sign with the same key as before.
 
 Tap the mic button; `EN` / `മല` switches language. Examples: "volume up 5", "mute", "open Netflix",
 "close app", "turn off TV", "play Malayalam songs". Malayalam: "ശബ്ദം കൂട്ടുക", "യൂട്യൂബ് തുറക്കുക".
+
+## More features
+
+- TV search uses SSDP, then scans the subnet.
+- POWER in Wi-Fi mode falls back to Wake-on-LAN, then IR. Other keys fall back to IR if the TV does not answer.
+- Keyboard: with the TV's keyboard open, text appears as you type.
+- Touchpad: swipe, tap, two-finger tap for Return; optional browser pointer.
+- Voice: "channel 12", "hdmi 2", and routines such as `movie night = turn on, wait 3, hdmi 1`.
+- The phone's volume buttons control the TV. A Quick Settings tile opens a small panel.
+
+`stubs/` holds a compile-time stand-in for `TileService`, so an API 23 `android.jar` is enough.
+`tests/stubs/` does the same for the touchpad test.
 
 ## Status
 
