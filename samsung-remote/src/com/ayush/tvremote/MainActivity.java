@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
     private Button modeButton;
     private boolean wifi, busy;
     private volatile Runnable spelling;
+    private Runnable routine;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -63,6 +64,7 @@ public class MainActivity extends Activity {
             }
         });
         tab(r, "Set up TV", new View.OnClickListener() { public void onClick(View v) { setup(); } });
+        tab(r, "Routines", new View.OnClickListener() { public void onClick(View v) { editRoutines(); } });
         r = row(root, 1);
         key(r, "POWER", 0xE0E040BF, RED, false);
         key(r, "Source", 0xE0E0807F, KEY, false);
@@ -220,7 +222,45 @@ public class MainActivity extends Activity {
         if (result != RESULT_OK || data == null) return;
         ArrayList<String> heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
         if (heard == null || heard.isEmpty()) return;
-        run(VoiceCommand.parse(heard.get(0)));
+        List<String> steps = Routines.find(prefs.getString("routines", Routines.EXAMPLE), heard.get(0));
+        if (steps != null) runRoutine(steps);
+        else run(VoiceCommand.parse(heard.get(0)));
+    }
+
+    private void runRoutine(final List<String> steps) {
+        stopSpelling();
+        routine = new Runnable() {
+            int i = 0;
+            public void run() {
+                if (routine != this) return;
+                if (i >= steps.size()) { routine = null; return; }
+                String step = steps.get(i++);
+                long pause = Routines.waitSeconds(step) * 1000L;
+                if (pause < 0) {
+                    String[] c = VoiceCommand.parse(step);
+                    MainActivity.this.run(c);
+                    // Give the step time to finish before the next one.
+                    pause = c[0].startsWith("vol") ? Integer.parseInt(c[1]) * 120L + 800
+                            : c[0].equals("open") ? 4000 : 1500;
+                }
+                handler.postDelayed(this, pause);
+            }
+        };
+        say("Running the routine. Press any button to stop.");
+        handler.post(routine);
+    }
+
+    private void editRoutines() {
+        final EditText box = new EditText(this);
+        box.setText(prefs.getString("routines", Routines.EXAMPLE));
+        box.setMinLines(4);
+        box.setGravity(Gravity.TOP);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        new AlertDialog.Builder(this).setTitle("Routines: name = command, wait 3, command").setView(box)
+            .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { prefs.edit().putString("routines", box.getText().toString()).apply(); }
+            })
+            .setNegativeButton("Cancel", null).show();
     }
 
     private void run(String[] c) {
@@ -239,7 +279,18 @@ public class MainActivity extends Activity {
         } else if (a.equals("volup") || a.equals("voldown")) {
             List<Integer> keys = new ArrayList<Integer>();
             for (int i = Integer.parseInt(arg); i > 0; i--) keys.add(a.equals("volup") ? 0xE0E0E01F : 0xE0E0D02F);
-            spell(keys);
+            spell(keys, 120);
+        } else if (a.equals("channel")) {
+            int[] digits = {0xE0E08877, 0xE0E020DF, 0xE0E0A05F, 0xE0E0609F, 0xE0E010EF,
+                    0xE0E0906F, 0xE0E050AF, 0xE0E030CF, 0xE0E0B04F, 0xE0E0708F};
+            List<Integer> keys = new ArrayList<Integer>();
+            for (char d : arg.toCharArray()) keys.add(digits[Character.digit(d, 10)]);
+            keys.add(0xE0E016E9);
+            spell(keys, 250);
+        } else if (a.equals("hdmi")) {
+            // Direct HDMI keys exist only over Wi-Fi.
+            if (tv.host().length() == 0) say("HDMI selection needs the TV on Wi-Fi. Tap Set up TV.");
+            else sendWifi("KEY_HDMI" + arg);
         } else if (a.equals("mute")) send(0xE0E0F00F);
         else if (a.equals("sleep")) send(0xE0E0C03F);
         else if (a.equals("source")) send(0xE0E0807F);
@@ -449,7 +500,7 @@ public class MainActivity extends Activity {
     private void submit(String text, int mode, boolean search) {
         if (text.trim().length() == 0) return;
         if (mode == 1) youtube(text.trim(), false);
-        else if (mode == 3) spell(YouTubeKeys.plan(text.trim(), search, (char) 0));
+        else if (mode == 3) spell(YouTubeKeys.plan(text.trim(), search, (char) 0), prefs.getInt("delay", 250));
         else typeOnTv(text, search);
     }
 
@@ -463,7 +514,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void spell(final List<Integer> keys) {
+    private void spell(final List<Integer> keys, final int delay) {
         stopSpelling();
         final Runnable next = new Runnable() {
             int i = 0;
@@ -471,7 +522,7 @@ public class MainActivity extends Activity {
                 if (spelling != this) return;
                 if (i >= keys.size()) { spelling = null; return; }
                 send(keys.get(i++));
-                handler.postDelayed(this, prefs.getInt("delay", 250));
+                handler.postDelayed(this, delay);
             }
         };
         spelling = next;
@@ -703,7 +754,7 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onPause() { super.onPause(); stopRepeat(); stopSpelling(); }
+    protected void onPause() { super.onPause(); stopRepeat(); stopSpelling(); routine = null; }
 
     @Override
     protected void onDestroy() { super.onDestroy();
@@ -719,6 +770,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                 stopSpelling();
+                routine = null;
                 send(code);
             }
         });

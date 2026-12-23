@@ -24,6 +24,10 @@ class VoiceCommand {
             boolean up = "up".equals(m.group(1)) || s.matches("(increase|raise) .*");
             if (up || down) return cmd(down ? "voldown" : "volup", String.valueOf(number(m.group(2))));
         }
+        Matcher n = Pattern.compile("(?:(?:go to|change to|switch to|open) )?channel(?: number)? (\\d{1,4})").matcher(s);
+        if (n.matches()) return cmd("channel", n.group(1));
+        n = Pattern.compile("(?:(?:go to|change to|switch to|open) )?hdmi ?([1-4])?").matcher(s);
+        if (n.matches()) return cmd("hdmi", n.group(1) == null ? "1" : n.group(1));
         if (s.matches("(un ?)?mute( the)?( tv| sound| volume)?")) return cmd("mute", "");
         if (s.matches("sleep( timer)?|set (the )?sleep timer")) return cmd("sleep", "");
         if (s.matches("(change |open )?(the )?(source|input)")) return cmd("source", "");
@@ -64,6 +68,8 @@ class VoiceCommand {
         String sound = "(ശബ്ദം|ശബ്ദം ഒന്ന്|സൗണ്ട്|വോളിയം|volume)";
         Matcher m = Pattern.compile(sound + " (?:(\\S+) )?(കൂട്ടുക|കൂട്ടൂ|കൂട്ട്|കൂട്ടു|കുറയ്ക്കുക|കുറയ്ക്കൂ|കുറയ്ക്ക്|കുറക്കുക|കുറക്ക്|കുറയ്ക്കു)").matcher(t);
         if (m.matches()) return cmd(m.group(3).startsWith("കൂ") ? "volup" : "voldown", String.valueOf(number(m.group(2))));
+        Matcher n = Pattern.compile("ചാനൽ (\\d{1,4})" + verb).matcher(t);
+        if (n.matches()) return cmd("channel", n.group(1));
         if (t.matches("(മ്യൂട്ട്|അൺമ്യൂട്ട്)" + verb) || t.matches(sound + " ഓഫ്" + verb)) return cmd("mute", "");
         if (t.matches("(പോസ്|നിർത്തുക|നിർത്തൂ|നിർത്ത്)" + verb)) return cmd("pause", "");
         if (t.matches("പ്ലേ" + verb)) return cmd("resume", "");
@@ -97,6 +103,6 @@ class VoiceCommand {
         for (int i = 0; i < ml.length; i++) if (ml[i].equals(w)) return i + 1;
         String[] words = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"};
         for (int i = 0; i < words.length; i++) if (words[i].equals(w)) return i + 1;
-        try { return Math.max(1, Math.min(20, Integer.parseInt(w))); } catch (NumberFormatException e) { return 1; }
+        try { return Math.max(1, Math.min(25, Integer.parseInt(w))); } catch (NumberFormatException e) { return 1; }
     }
 }
