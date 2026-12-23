@@ -563,9 +563,14 @@ public class MainActivity extends Activity {
         net.execute(new Runnable() {
             public void run() {
                 try {
-                    tv.connect();
+                    tv.connect(ir != null && ir.hasIrEmitter() && tv.paired() ? 1500 : 4000,
+                            ir != null && ir.hasIrEmitter() && tv.paired() ? 1500 : 30000);
                     handler.post(next);
-                } catch (Exception e) { say("Wi-Fi error: " + e.getMessage()); }
+                } catch (Exception e) {
+                    // Each press falls back to IR by itself.
+                    if (ir != null && ir.hasIrEmitter()) handler.post(next);
+                    else say("Wi-Fi error: " + e.getMessage());
+                }
             }
         });
     }
