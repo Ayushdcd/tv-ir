@@ -145,7 +145,8 @@ class SamsungWifi {
     /** IDs used when the TV does not share its app list. Some apps have more than one. */
     private static final String[][] KNOWN = {
             {"youtube", YOUTUBE}, {"netflix", "3201907018807", "11101200001"},
-            {"primevideo", "3201512006785"}, {"spotify", "3201606009684"}, {"browser", "org.tizen.browser"}};
+            {"primevideo", "3201910019365", "3201512006785"},
+            {"hotstar", "3202006021121"}, {"jiohotstar", "3202006021121"}, {"spotify", "3201606009684"}, {"browser", "org.tizen.browser"}};
 
     /** The TV's own list of installed apps as {id, name}; empty if this TV does not share it. */
     private List<String[]> installedApps() throws Exception {
@@ -185,10 +186,15 @@ class SamsungWifi {
 
     void openNamed(String spoken) throws Exception {
         IOException last = null;
-        for (String id : appIds(spoken)) {
+        List<String> ids = appIds(spoken);
+        for (String id : ids) {
             try { openApp(id); return; } catch (IOException e) { last = e; }
         }
-        throw last;
+        // The TV refused over HTTP, so ask over the remote connection as well. It gives no clear answer.
+        try {
+            connect();
+            emit("ed.apps.launch", new JSONObject().put("appId", ids.get(0)).put("action_type", "DEEP_LINK"));
+        } catch (Exception e) { throw last; }
     }
 
     void openApp(String id) throws Exception {
