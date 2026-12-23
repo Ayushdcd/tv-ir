@@ -4,7 +4,7 @@ Two small Android remote apps written in plain Java, with no third-party librari
 
 | Folder | App |
 | --- | --- |
-| `samsung-remote` | Samsung TV remote: IR and Wi-Fi control, voice commands, typing, YouTube playback (v4.0) |
+| `samsung-remote` | Samsung TV remote: IR and Wi-Fi control, voice commands, typing, YouTube playback (v4.1) |
 | `bpl-remote` | Power-code finder for a BPL TV over IR (NEC codes; not confirmed for BPL) |
 
 ## Build
@@ -30,6 +30,11 @@ To update an already installed app, sign with the same key as before.
 | `YouTubeCast.java` | Sends a video to the TV |
 | `VoiceCommand.java` | Turns spoken phrases into actions |
 | `YouTubeKeys.java` | Arrow presses that spell text |
+
+## Voice commands
+
+Tap the mic button; `EN` / `മല` switches language. Examples: "volume up 5", "mute", "open Netflix",
+"close app", "turn off TV", "play Malayalam songs". Malayalam: "ശബ്ദം കൂട്ടുക", "യൂട്യൂബ് തുറക്കുക".
 
 ## Status
 

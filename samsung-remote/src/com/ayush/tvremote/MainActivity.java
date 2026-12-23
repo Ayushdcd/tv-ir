@@ -72,9 +72,21 @@ public class MainActivity extends Activity {
         tab(r, "D-pad", new View.OnClickListener() { public void onClick(View v) { showArrows(); } });
         tab(r, "123", new View.OnClickListener() { public void onClick(View v) { showNumbers(); } });
         tab(r, "Keyboard", new View.OnClickListener() { public void onClick(View v) { keyboard("", 1); } });
-        r = row(root, 0.8f);
-        tab(r, "Voice", new View.OnClickListener() { public void onClick(View v) { listen("en-IN"); } });
-        tab(r, "Play (ML)", new View.OnClickListener() { public void onClick(View v) { listen("ml-IN"); } });
+        r = row(root, 1.2f);
+        Button mic = make(r, "\uD83C\uDFA4 Speak", 0xFF2E5AAC);
+        mic.setTextSize(22);
+        ((LinearLayout.LayoutParams) mic.getLayoutParams()).weight = 2.4f;
+        mic.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { listen(prefs.getString("lang", "en-IN")); }
+        });
+        final Button lang = make(r, prefs.getString("lang", "en-IN").equals("ml-IN") ? "\u0D2E\u0D32" : "EN", 0xFF1C2333);
+        lang.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean ml = !prefs.getString("lang", "en-IN").equals("ml-IN");
+                prefs.edit().putString("lang", ml ? "ml-IN" : "en-IN").apply();
+                lang.setText(ml ? "\u0D2E\u0D32" : "EN");
+            }
+        });
         tab(r, "Play setup", new View.OnClickListener() { public void onClick(View v) { playSetup(); } });
 
         r = row(root, 1);
@@ -154,8 +166,8 @@ public class MainActivity extends Activity {
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language);
-        i.putExtra(RecognizerIntent.EXTRA_PROMPT, language.equals("ml-IN") ? "Say what to play" : "Say a TV command");
-        try { startActivityForResult(i, language.equals("ml-IN") ? 2 : 1); }
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, language.equals("ml-IN") ? "\u0D2A\u0D31\u0D2F\u0D42" : "Say a TV command");
+        try { startActivityForResult(i, 1); }
         catch (ActivityNotFoundException e) { say("No voice input on this phone. Install or enable the Google app."); }
     }
 
@@ -164,8 +176,7 @@ public class MainActivity extends Activity {
         if (result != RESULT_OK || data == null) return;
         ArrayList<String> heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
         if (heard == null || heard.isEmpty()) return;
-        if (request == 2) youtube(heard.get(0), true);
-        else run(VoiceCommand.parse(heard.get(0)));
+        run(VoiceCommand.parse(heard.get(0)));
     }
 
     private void run(String[] c) {
@@ -197,6 +208,7 @@ public class MainActivity extends Activity {
         else if (a.equals("back")) send(0xE0E01AE5);
         else if (a.equals("exit")) send(0xE0E0B44B);
         else if (a.equals("open")) open(arg, null);
+        else if (a.equals("close")) closeApp(arg);
         else if (a.equals("search_youtube")) youtube(arg, false);
         else if (a.equals("search_hotstar")) open("hotstar", arg);
         else if (a.equals("play")) youtube(arg, true);
@@ -212,11 +224,26 @@ public class MainActivity extends Activity {
         net.execute(new Runnable() {
             public void run() {
                 try {
-                    tv.openApp(app.equals("youtube") ? SamsungWifi.YOUTUBE : tv.findApp(app));
+                    tv.openNamed(app);
                 } catch (Exception e) { say(e.getMessage()); }
                 if (query != null) runOnUiThread(new Runnable() {
                     public void run() { if (!isFinishing()) keyboard(query, 2); }
                 });
+            }
+        });
+    }
+
+    private void closeApp(final String app) {
+        if (tv.host().length() == 0) { say("Closing apps needs the TV on Wi-Fi. Tap Set up TV."); return; }
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    if (app.length() > 0) tv.closeNamed(app);
+                    else if (!tv.closeVisible()) {
+                        // The app on screen could not be identified, so press Exit instead.
+                        runOnUiThread(new Runnable() { public void run() { send(0xE0E0B44B); } });
+                    }
+                } catch (Exception e) { say(e.getMessage()); }
             }
         });
     }

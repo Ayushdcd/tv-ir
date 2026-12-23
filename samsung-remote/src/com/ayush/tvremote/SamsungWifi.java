@@ -142,25 +142,88 @@ class SamsungWifi {
         }
     }
 
-    /** App ID from the TV's own list of installed apps. */
-    String findApp(String name) throws Exception {
+    /** IDs used when the TV does not share its app list. Some apps have more than one. */
+    private static final String[][] KNOWN = {
+            {"youtube", YOUTUBE}, {"netflix", "3201907018807", "11101200001"},
+            {"primevideo", "3201512006785"}, {"spotify", "3201606009684"}, {"browser", "org.tizen.browser"}};
+
+    /** The TV's own list of installed apps as {id, name}; empty if this TV does not share it. */
+    private List<String[]> installedApps() throws Exception {
         connect();
         apps.clear();
         emit("ed.installedApp.get", null);
+        List<String[]> out = new ArrayList<String[]>();
         JSONObject reply = apps.poll(5, TimeUnit.SECONDS);
         if (reply != null) {
             org.json.JSONArray list = reply.getJSONObject("data").getJSONArray("data");
             for (int i = 0; i < list.length(); i++) {
                 JSONObject a = list.getJSONObject(i);
-                if (a.optString("name").toLowerCase(Locale.ROOT).contains(name)) return a.getString("appId");
+                out.add(new String[]{a.getString("appId"), a.optString("name")});
             }
         }
-        throw new IOException("Could not find " + name + " on the TV. Open it from Home.");
+        return out;
+    }
+
+    private static String plain(String name) { return name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", ""); }
+
+    /** Possible IDs for a spoken app name. */
+    private List<String> appIds(String spoken) throws Exception {
+        String wanted = plain(spoken);
+        if (wanted.equals("amazonprime") || wanted.equals("prime") || wanted.equals("amazonprimevideo")) wanted = "primevideo";
+        List<String> ids = new ArrayList<String>();
+        if (wanted.length() > 0) {
+            List<String[]> installed = installedApps();
+            // An exact name first, so that "YouTube" does not pick "YouTube Kids".
+            for (String[] a : installed) if (plain(a[1]).equals(wanted)) ids.add(a[0]);
+            for (String[] a : installed) if (plain(a[1]).contains(wanted) && !ids.contains(a[0])) ids.add(a[0]);
+            for (String[] k : KNOWN)
+                if (k[0].equals(wanted)) for (int i = 1; i < k.length; i++) if (!ids.contains(k[i])) ids.add(k[i]);
+        }
+        if (ids.isEmpty()) throw new IOException("Could not find " + spoken + " on the TV.");
+        return ids;
+    }
+
+    void openNamed(String spoken) throws Exception {
+        IOException last = null;
+        for (String id : appIds(spoken)) {
+            try { openApp(id); return; } catch (IOException e) { last = e; }
+        }
+        throw last;
     }
 
     void openApp(String id) throws Exception {
         int code = http("POST", 8001, "/api/v2/applications/" + id, null);
         if (code / 100 != 2) throw new IOException("TV would not open the app (" + code + ")");
+    }
+
+    void closeNamed(String spoken) throws Exception {
+        for (String id : appIds(spoken))
+            if (http("DELETE", 8001, "/api/v2/applications/" + id, null) / 100 == 2) return;
+        throw new IOException("TV would not close " + spoken + ".");
+    }
+
+    /** Closes whichever app is on screen. False if it could not be identified. */
+    boolean closeVisible() throws Exception {
+        List<String> ids = new ArrayList<String>();
+        for (String[] a : installedApps()) ids.add(a[0]);
+        if (ids.isEmpty()) for (String[] k : KNOWN) for (int i = 1; i < k.length; i++) ids.add(k[i]);
+        for (String id : ids) {
+            checkLocal(host());
+            HttpURLConnection c = (HttpURLConnection) new URL("http://" + host() + ":8001/api/v2/applications/" + id).openConnection();
+            c.setConnectTimeout(1500);
+            c.setReadTimeout(2000);
+            try {
+                if (c.getResponseCode() != 200) continue;
+                BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+                StringBuilder s = new StringBuilder();
+                String l;
+                while ((l = r.readLine()) != null && s.length() < 10000) s.append(l);
+                if (new JSONObject(s.toString()).optBoolean("visible"))
+                    return http("DELETE", 8001, "/api/v2/applications/" + id, null) / 100 == 2;
+            } catch (IOException ignored) {
+            } finally { c.disconnect(); }
+        }
+        return false;
     }
 
     /** Finishes text entry on the TV's own keyboard (Done / Go). */
