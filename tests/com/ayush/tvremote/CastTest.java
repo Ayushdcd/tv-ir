@@ -52,6 +52,28 @@ public class CastTest {
         String srt = new String(Subtitles.toSrt("WEBVTT\n\n00:01.000 --> 00:02.500 line:80%\n<i>\u0D28\u0D2E</i>\n".getBytes("UTF-8")), "UTF-8");
         check(srt.startsWith("\uFEFF1\r\n00:00:01,000 --> 00:00:02,500\r\n\u0D28\u0D2E\r\n"), srt);
         check(Subtitles.clock(3725).equals("1:02:05") && Subtitles.seconds("01:02:05.000") == 3725 && Subtitles.seconds("NOT_IMPLEMENTED") == 0, "clock");
+        // A stream is joined from its pieces; protected and live ones are refused.
+        String list = "#EXTM3U\n#EXTINF:4,\n" + path.substring(1) + "\n#EXTINF:4,\n" + path.substring(1) + "\n#EXT-X-ENDLIST\n";
+        String stream = server.add("192.168.1.9", "m3u8", CastServer.bytes(list.getBytes("UTF-8")));
+        String master = server.add("192.168.1.9", "m3u8", CastServer.bytes(
+                ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=2x2\n" + base + stream + "\n").getBytes("UTF-8")));
+        check(Download.pieces(list, base + "/x.m3u8").size() == 2, "pieces");
+        File folder = new File("build/tests/videos");
+        String relative = list.replace(path.substring(1), base + path);
+        String full = server.add("192.168.1.9", "m3u8", CastServer.bytes(relative.getBytes("UTF-8")));
+        File saved = Download.save(base + full, null, folder, "a/b?.m3u8", new Download.Progress() {
+            public boolean update(int percent, long bytes) { return true; }
+        });
+        check(saved.length() == 2L * video.length && saved.getName().endsWith(".ts") && saved.getName().startsWith("a_b_"), saved.getName());
+        for (String bad : new String[]{"#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\na.ts\n#EXT-X-ENDLIST", "a.ts\n"}) {
+            try { Download.pieces(bad, base + "/x"); throw new AssertionError("accepted " + bad); }
+            catch (IOException expected) {}
+        }
+        saved.delete();
+        List<String> order = new java.util.ArrayList<String>(java.util.Arrays.asList(
+                "https://e.example/360P_1_fb.mp4", "https://e.example/240p.mp4", "https://e.example/1080/master.m3u8"));
+        PageVideo.sort(order);
+        check(order.get(0).contains("1080") && order.get(2).contains("_fb"), "order " + order);
         System.out.println("casting ok");
         System.exit(0);
     }

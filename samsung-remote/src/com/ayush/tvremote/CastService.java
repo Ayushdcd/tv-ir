@@ -28,7 +28,7 @@ public class CastService extends Service {
         }
         Notification.Builder b = new Notification.Builder(this)
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("Playing on TV")
+                .setContentTitle("Sam TV Remote is casting")
                 .setContentText("Keep the phone on this Wi-Fi.")
                 .setOngoing(true)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop sharing",

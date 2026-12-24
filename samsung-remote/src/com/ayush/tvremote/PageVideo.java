@@ -11,14 +11,35 @@ import java.util.regex.Pattern;
  * the video files it names. Pages that build their player with scripts or protect it will give nothing.
  */
 class PageVideo {
-    static List<String> find(String address) throws IOException {
+    static final String AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+
+    static List<String> find(String address) throws IOException { return find(address, new HashMap<String, String>()); }
+
+    /** Fills headers with what the site expects when a video found on its page is asked for. */
+    static List<String> find(String address, Map<String, String> headers) throws IOException {
+        headers.put("User-Agent", AGENT);
         List<String> found = new ArrayList<String>();
-        read(address, found, 1);
+        read(address, found, headers, 1);
+        sort(found);
         return found;
     }
 
-    private static void read(String address, List<String> found, int depth) throws IOException {
-        HttpURLConnection c = CastServer.connect(address, null);
+    /** Short preview clips go last; otherwise the best quality comes first. */
+    static void sort(List<String> found) {
+        Collections.sort(found, new Comparator<String>() {
+            public int compare(String a, String b) { return rank(b) - rank(a); }
+        });
+    }
+
+    private static int rank(String address) {
+        String path = address.split("[?#]")[0].toLowerCase(Locale.ROOT);
+        String q = quality(address);
+        int height = q.length() > 0 ? Integer.parseInt(q.substring(0, q.length() - 1)) : 1;
+        return path.matches(".*(_fb\\.mp4|preview|thumb|trailer|teaser).*") ? height - 10000 : height;
+    }
+
+    private static void read(String address, List<String> found, Map<String, String> headers, int depth) throws IOException {
+        HttpURLConnection c = CastServer.connect(address, null, headers);
         try {
             if (c.getResponseCode() / 100 != 2) throw new IOException("The link replied " + c.getResponseCode() + ". It may have expired.");
             String type = String.valueOf(c.getContentType()).toLowerCase(Locale.ROOT);
@@ -33,12 +54,21 @@ class PageVideo {
             while (out.size() < 2000000 && (n = in.read(buffer)) >= 0) out.write(buffer, 0, n);
             String html = out.toString("UTF-8");
             String base = c.getURL().toString();
+            headers.put("Referer", base);
+            StringBuilder cookies = new StringBuilder();
+            for (Map.Entry<String, List<String>> h : c.getHeaderFields().entrySet())
+                if ("Set-Cookie".equalsIgnoreCase(h.getKey()))
+                    for (String v : h.getValue()) cookies.append(cookies.length() > 0 ? "; " : "").append(v.split(";")[0]);
+            if (cookies.length() > 0) {
+                headers.put("Cookie", cookies.toString());
+                headers.put("Cookie-Host", c.getURL().getHost());
+            }
             for (String v : extract(html, base)) if (!found.contains(v)) found.add(v);
             // Players are often inside a frame.
             if (found.isEmpty() && depth > 0) {
                 Matcher m = Pattern.compile("(?is)<iframe[^>]+?\\ssrc\\s*=\\s*[\"']([^\"']+)[\"']").matcher(html);
                 for (int i = 0; i < 3 && m.find(); i++) {
-                    try { read(new URL(new URL(base), m.group(1).replace("&amp;", "&")).toString(), found, depth - 1); }
+                    try { read(new URL(new URL(base), m.group(1).replace("&amp;", "&")).toString(), found, headers, depth - 1); }
                     catch (IOException ignored) {}
                 }
             }

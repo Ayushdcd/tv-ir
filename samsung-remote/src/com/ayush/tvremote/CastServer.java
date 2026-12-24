@@ -148,8 +148,9 @@ class CastServer {
             c.setRequestProperty("Accept-Encoding", "identity");
             if (headers != null)
                 for (Map.Entry<String, String> h : headers.entrySet()) {
-                    // A login cookie belongs to the first site only, so it is not carried across a redirect.
-                    if (h.getKey().equals("Cookie") && i > 0) continue;
+                    // A site's cookie is only ever sent back to that site.
+                    if (h.getKey().equals("Cookie-Host")) continue;
+                    if (h.getKey().equals("Cookie") && !url.getHost().equals(headers.get("Cookie-Host"))) continue;
                     c.setRequestProperty(h.getKey(), h.getValue());
                 }
             if (range != null) c.setRequestProperty("Range", range);

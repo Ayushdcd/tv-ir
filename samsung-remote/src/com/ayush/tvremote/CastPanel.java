@@ -1,6 +1,7 @@
 package com.ayush.tvremote;
 
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.ActivityNotFoundException;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -42,6 +43,7 @@ class CastPanel {
     private interface Action { void run() throws Exception; }
 
     private static volatile Session session;
+    private static volatile boolean downloading;
     private AlertDialog controls;
     private TextView heading;
     private final MainActivity app;
@@ -63,6 +65,8 @@ class CastPanel {
         LinearLayout top = bar();
         status = new TextView(app);
         status.setTextColor(Color.LTGRAY);
+        status.setTextSize(12);
+        status.setMaxLines(3);
         status.setPadding(app.dp(8), 0, 0, 0);
         top.addView(status, new LinearLayout.LayoutParams(0, -2, 2));
         button(top, "Retry", new View.OnClickListener() { public void onClick(View v) { check(); } });
@@ -112,13 +116,18 @@ class CastPanel {
             public boolean onLongClick(View v) {
                 new AlertDialog.Builder(app).setTitle("Remove from the list?").setMessage(item[0])
                     .setPositiveButton("Remove", new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int w) { remember(null, item[1]); show(pad); }
+                        public void onClick(DialogInterface d, int w) {
+                            remember(null, item[1]);
+                            // A downloaded video is deleted along with its entry.
+                            if (item[1].startsWith("file:")) new File(Uri.parse(item[1]).getPath()).delete();
+                            show(pad);
+                        }
                     })
                     .setNegativeButton("Cancel", null).show();
                 return true;
             }
         });
-        if (!item[1].startsWith("content:")) return;
+        if (!item[1].startsWith("content:") && !item[1].startsWith("file:")) return;
         work.execute(new Runnable() {
             public void run() {
                 MediaMetadataRetriever m = new MediaMetadataRetriever();
@@ -244,13 +253,15 @@ class CastPanel {
                         send(s, 0);
                         return;
                     }
-                    final List<String> found = PageVideo.find(address);
+                    if (address.startsWith("file:")) { send(new Session(name, address), 0); return; }
+                    final Map<String, String> headers = new HashMap<String, String>();
+                    final List<String> found = PageVideo.find(address, headers);
                     if (found.isEmpty()) {
                         say("The page hides its video. Play it here and tap the videos button.");
                         app.runOnUiThread(new Runnable() { public void run() { website(address); } });
                         return;
                     }
-                    if (found.size() == 1) { start(found.get(0), found, null, null); return; }
+                    if (found.size() == 1) { ask(found.get(0), found, headers, null); return; }
                     app.runOnUiThread(new Runnable() {
                         public void run() {
                             if (app.isFinishing()) return;
@@ -259,9 +270,7 @@ class CastPanel {
                             new AlertDialog.Builder(app).setTitle("Videos on this page")
                                 .setItems(names, new DialogInterface.OnClickListener() {
                                     public void onClick(DialogInterface d, final int i) {
-                                        work.execute(new Runnable() {
-                                            public void run() { start(found.get(i), found, null, null); }
-                                        });
+                                        ask(found.get(i), found, headers, null);
                                     }
                                 })
                                 .setNegativeButton("Cancel", null).show();
@@ -270,6 +279,112 @@ class CastPanel {
                 } catch (Exception e) { say("Could not play: " + e.getMessage()); }
             }
         });
+    }
+
+    /** Asks whether to play straight away or save the video on the phone first. */
+    private void ask(final String url, final List<String> others, final Map<String, String> headers, final List<String> captions) {
+        app.runOnUiThread(new Runnable() {
+            public void run() {
+                if (app.isFinishing()) return;
+                boolean stream = CastServer.extension(url).equals("m3u8");
+                new AlertDialog.Builder(app).setTitle(PageVideo.label(url))
+                    .setMessage(stream ? "This is a stream. Downloading it first works on more TVs and lets you seek."
+                            : "If it will not play now, download it first.")
+                    .setPositiveButton("Download, then play", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) { pickQuality(url, headers); }
+                    })
+                    .setNegativeButton("Play now", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            work.execute(new Runnable() {
+                                public void run() { start(url, others, headers, captions); }
+                            });
+                        }
+                    }).show();
+            }
+        });
+    }
+
+    /** A stream can hold several qualities; choose one before downloading. */
+    private void pickQuality(final String url, final Map<String, String> headers) {
+        if (!CastServer.extension(url).equals("m3u8")) { download(url, url, headers); return; }
+        work.execute(new Runnable() {
+            public void run() {
+                try {
+                    final List<String[]> v = PageVideo.variants(new String(PageVideo.download(url, headers, 4000000), "UTF-8"), url);
+                    if (v.size() < 2) { download(url, url, headers); return; }
+                    app.runOnUiThread(new Runnable() {
+                        public void run() {
+                            String[] names = new String[v.size()];
+                            for (int i = 0; i < names.length; i++) names[i] = v.get(i)[0];
+                            new AlertDialog.Builder(app).setTitle("Quality to download").setItems(names, new DialogInterface.OnClickListener() {
+                                // The master list is passed on so that separate sound is noticed.
+                                public void onClick(DialogInterface d, int i) { download(i == 0 ? url : v.get(i)[1], url, headers); }
+                            }).show();
+                        }
+                    });
+                } catch (Exception e) { say("Could not download: " + e.getMessage()); }
+            }
+        });
+    }
+
+    private void download(final String url, final String named, final Map<String, String> headers) {
+        app.runOnUiThread(new Runnable() {
+            public void run() {
+                if (app.isFinishing()) return;
+                if (downloading) { say("One download is already running."); return; }
+                downloading = true;
+                final boolean[] cancelled = {false};
+                final ProgressDialog box = new ProgressDialog(app);
+                box.setTitle("Downloading");
+                box.setMessage("Starting");
+                box.setCancelable(false);
+                box.setButton(DialogInterface.BUTTON_NEGATIVE, "Cancel", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { cancelled[0] = true; }
+                });
+                box.show();
+                // The foreground service keeps the download going with the screen off.
+                app.startService(new Intent(app, CastService.class));
+                work.execute(new Runnable() {
+                    long shown;
+                    public void run() {
+                        String name = PageVideo.title(named);
+                        if (name.startsWith("master.") || name.startsWith("index.")) name = "video " + PageVideo.quality(url);
+                        try {
+                            File saved = Download.save(url, headers, folder(), name, new Download.Progress() {
+                                public boolean update(final int percent, final long bytes) {
+                                    if (System.currentTimeMillis() - shown > 500) {
+                                        shown = System.currentTimeMillis();
+                                        app.runOnUiThread(new Runnable() {
+                                            public void run() {
+                                                box.setMessage((percent < 0 ? "" : percent + "%  ") + bytes / 1000000 + " MB");
+                                            }
+                                        });
+                                    }
+                                    return !cancelled[0];
+                                }
+                            });
+                            final String address = Uri.fromFile(saved).toString();
+                            remember(saved.getName(), address);
+                            app.runOnUiThread(new Runnable() { public void run() { if (pad != null && status.isShown()) show(pad); } });
+                            send(new Session(saved.getName(), address), 0);
+                        } catch (Exception e) { say("Could not download: " + e.getMessage()); }
+                        finally {
+                            downloading = false;
+                            if (session == null) release();
+                            app.runOnUiThread(new Runnable() {
+                                public void run() { try { box.dismiss(); } catch (Exception ignored) {} }
+                            });
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /** Downloads are kept in the app's own folder, so they do not appear in the phone's gallery. */
+    private File folder() {
+        File f = app.getExternalFilesDir("videos");
+        return f != null ? f : new File(app.getFilesDir(), "videos");
     }
 
     /** Plays one of the videos a page offered. Runs on a worker thread. */
@@ -290,8 +405,18 @@ class CastPanel {
                     s.qualities.addAll(v);
                 }
             }
+            if (!CastServer.extension(url).equals("m3u8")) {
+                // Ask the website first, so that its refusal is not reported as a TV problem.
+                HttpURLConnection c = CastServer.connect(url, "bytes=0-0", headers);
+                int code = c.getResponseCode();
+                c.disconnect();
+                if (code != 200 && code != 206) {
+                    say("The website refused the video (" + code + "). Open the page with Cast > Website instead.");
+                    return;
+                }
+            }
             send(s, 0);
-        } catch (Exception e) { say("Could not play: " + e.getMessage()); }
+        } catch (Exception e) { say("Could not play: " + e.getMessage() + " Try Download, then play."); }
     }
 
     /** Sends the session to the TV, continuing from `resume` seconds. Runs on a worker thread. */
@@ -311,7 +436,7 @@ class CastPanel {
         // A playlist points at many other files, so the TV has to fetch it itself.
         if (extension.equals("m3u8")) video = s.address;
         else {
-            String path = server.add(tv.host(), extension, s.address.startsWith("content:")
+            String path = server.add(tv.host(), extension, s.address.startsWith("content:") || s.address.startsWith("file:")
                     ? file(Uri.parse(s.address)) : CastServer.remote(s.address, s.headers));
             if (subtitle != null) server.subtitle(path, subtitle);
             video = base + path;
@@ -320,7 +445,7 @@ class CastPanel {
         try {
             Dlna.play(tv.host(), video, s.title, CastServer.mime(extension), subtitle);
         } catch (Exception e) {
-            app.startService(new Intent(app, CastService.class).setAction("stop"));
+            release();
             throw e;
         }
         session = s;
@@ -536,11 +661,12 @@ class CastPanel {
         String[][] sent = {{"Referer", "referer"}, {"User-Agent", "agent"}, {"Cookie", "cookie"}};
         for (String[] h : sent)
             if (data.getStringExtra(h[1]) != null) headers.put(h[0], data.getStringExtra(h[1]));
+        headers.put("Cookie-Host", Uri.parse(url).getHost());
         final List<String> videos = data.getStringArrayListExtra("videos");
         final List<String> captions = data.getStringArrayListExtra("captions");
         say("Getting the video");
         work.execute(new Runnable() {
-            public void run() { start(url, videos, headers, captions); }
+            public void run() { ask(url, videos, headers, captions); }
         });
     }
 
@@ -548,9 +674,13 @@ class CastPanel {
         command(new Action() {
             public void run() throws Exception {
                 try { Dlna.stop(tv.host()); say("Stopped."); }
-                finally { app.startService(new Intent(app, CastService.class).setAction("stop")); }
+                finally { release(); }
             }
         });
+    }
+
+    private void release() {
+        if (!downloading) app.startService(new Intent(app, CastService.class).setAction("stop"));
     }
 
     private LinearLayout row(LinearLayout parent) {
