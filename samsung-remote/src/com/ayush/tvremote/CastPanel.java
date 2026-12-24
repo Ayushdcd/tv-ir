@@ -32,18 +32,22 @@ class CastPanel {
     /** What is playing now, kept so that quality and subtitles can be changed. */
     private static class Session {
         final String title;
+        /** What was tapped to start it: the saved link, or the video's own address. */
+        String link;
         String address;
         Map<String, String> headers;
         byte[] subtitle;
         final List<String> captions = new ArrayList<String>();
         final List<String[]> qualities = new ArrayList<String[]>();
-        Session(String title, String address) { this.title = title; this.address = address; }
+        Session(String title, String address) { this.title = title; this.address = address; this.link = address; }
     }
 
     private interface Action { void run() throws Exception; }
 
     private static volatile Session session;
     private static volatile boolean downloading;
+    /** The saved link whose video is being chosen. */
+    private volatile String link;
     private AlertDialog controls;
     private TextView heading;
     private final MainActivity app;
@@ -242,6 +246,26 @@ class CastPanel {
 
     private void play(final String name, final String address) {
         if (tv.host().length() == 0) { say("Tap Set up TV first."); return; }
+        unlessPlaying(address, new Runnable() { public void run() { open(name, address); } });
+    }
+
+    /** Shows the player if this link or video is on the TV now; otherwise carries on. */
+    private void unlessPlaying(final String chosen, final Runnable otherwise) {
+        final Session s = session;
+        if (s == null || !(chosen.equals(s.link) || chosen.equals(s.address))) { otherwise.run(); return; }
+        work.execute(new Runnable() {
+            public void run() {
+                String state = "";
+                try { state = Dlna.state(tv.host()); } catch (Exception ignored) {}
+                final boolean on = state.equals("PLAYING") || state.startsWith("PAUSED") || state.equals("TRANSITIONING");
+                app.runOnUiThread(new Runnable() {
+                    public void run() { if (on) player(); else otherwise.run(); }
+                });
+            }
+        });
+    }
+
+    private void open(final String name, final String address) {
         String id = PageVideo.youtubeId(address);
         if (id != null) { app.cast(id); return; }
         say("Getting the video");
@@ -261,6 +285,7 @@ class CastPanel {
                         app.runOnUiThread(new Runnable() { public void run() { website(address); } });
                         return;
                     }
+                    link = address;
                     if (found.size() == 1) { ask(found.get(0), found, headers, null); return; }
                     app.runOnUiThread(new Runnable() {
                         public void run() {
@@ -286,6 +311,11 @@ class CastPanel {
         app.runOnUiThread(new Runnable() {
             public void run() {
                 if (app.isFinishing()) return;
+                Session s = session;
+                if (s != null && url.equals(s.address)) { unlessPlaying(url, new Runnable() { public void run() { prompt(); } }); return; }
+                prompt();
+            }
+            private void prompt() {
                 boolean stream = CastServer.extension(url).equals("m3u8");
                 new AlertDialog.Builder(app).setTitle(PageVideo.label(url))
                     .setMessage(stream ? "This is a stream. Downloading it first works on more TVs and lets you seek."
@@ -391,6 +421,7 @@ class CastPanel {
     private void start(String url, List<String> others, Map<String, String> headers, List<String> captions) {
         try {
             Session s = new Session(PageVideo.title(url), url);
+            if (link != null) s.link = link;
             s.headers = headers;
             if (captions != null) s.captions.addAll(captions);
             // Other files that name a quality are offered as quality choices.
@@ -662,6 +693,7 @@ class CastPanel {
         for (String[] h : sent)
             if (data.getStringExtra(h[1]) != null) headers.put(h[0], data.getStringExtra(h[1]));
         headers.put("Cookie-Host", Uri.parse(url).getHost());
+        link = null;
         final List<String> videos = data.getStringArrayListExtra("videos");
         final List<String> captions = data.getStringArrayListExtra("captions");
         say("Getting the video");

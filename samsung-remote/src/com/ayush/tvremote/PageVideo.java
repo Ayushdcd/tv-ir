@@ -35,7 +35,9 @@ class PageVideo {
         String path = address.split("[?#]")[0].toLowerCase(Locale.ROOT);
         String q = quality(address);
         int height = q.length() > 0 ? Integer.parseInt(q.substring(0, q.length() - 1)) : 1;
-        return path.matches(".*(_fb\\.mp4|preview|thumb|trailer|teaser).*") ? height - 10000 : height;
+        // Many TVs cannot play AV1, so the same video in another format goes first.
+        if (path.contains(".av1.")) height -= 5000;
+        return path.matches(".*(_fb\\.mp4|\\.t\\.mp4|\\.t\\.av1\\.mp4|preview|thumb|trailer|teaser).*") ? height - 10000 : height;
     }
 
     private static void read(String address, List<String> found, Map<String, String> headers, int depth) throws IOException {
@@ -145,7 +147,8 @@ class PageVideo {
             while (m.find() && out.size() < 20) {
                 String v = m.group(1).replace("&amp;", "&");
                 // og:video can point at another web page holding a player.
-                if (v.startsWith("blob:") || v.startsWith("data:") || v.contains("/embed/")) continue;
+                // _TPL_ marks an address the page's player has yet to fill in.
+                if (v.startsWith("blob:") || v.startsWith("data:") || v.contains("/embed/") || v.contains("_TPL_")) continue;
                 try {
                     URL u = new URL(new URL(base), v);
                     if (u.getProtocol().startsWith("http")) out.add(u.toString());
