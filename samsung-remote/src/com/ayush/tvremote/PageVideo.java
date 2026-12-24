@@ -11,13 +11,10 @@ import java.util.regex.Pattern;
  * the video files it names. Pages that build their player with scripts or protect it will give nothing.
  */
 class PageVideo {
-    static final String AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
-
     static List<String> find(String address) throws IOException { return find(address, new HashMap<String, String>()); }
 
     /** Fills headers with what the site expects when a video found on its page is asked for. */
     static List<String> find(String address, Map<String, String> headers) throws IOException {
-        headers.put("User-Agent", AGENT);
         List<String> found = new ArrayList<String>();
         read(address, found, headers, 1);
         sort(found);

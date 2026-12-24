@@ -301,7 +301,13 @@ class CastPanel {
                                 .setNegativeButton("Cancel", null).show();
                         }
                     });
-                } catch (Exception e) { say("Could not play: " + e.getMessage()); }
+                } catch (Exception e) {
+                    // A site that turns the app away may still serve its page to the in-app web page.
+                    if (address.startsWith("http") && String.valueOf(e.getMessage()).contains("403")) {
+                        say("The site refused the app (403). Play the video here and tap the videos button.");
+                        app.runOnUiThread(new Runnable() { public void run() { website(address); } });
+                    } else say("Could not play: " + e.getMessage());
+                }
             }
         });
     }
@@ -438,9 +444,12 @@ class CastPanel {
             }
             if (!CastServer.extension(url).equals("m3u8")) {
                 // Ask the website first, so that its refusal is not reported as a TV problem.
-                HttpURLConnection c = CastServer.connect(url, "bytes=0-0", headers);
-                int code = c.getResponseCode();
-                c.disconnect();
+                int code = probe(url, headers);
+                // Some sites refuse the extra details but accept a plain request.
+                if (code == 403 && probe(url, null) / 100 == 2) {
+                    s.headers = null;
+                    code = 200;
+                }
                 if (code != 200 && code != 206) {
                     say("The website refused the video (" + code + "). Open the page with Cast > Website instead.");
                     return;
@@ -448,6 +457,12 @@ class CastPanel {
             }
             send(s, 0);
         } catch (Exception e) { say("Could not play: " + e.getMessage() + " Try Download, then play."); }
+    }
+
+    private static int probe(String url, Map<String, String> headers) throws IOException {
+        HttpURLConnection c = CastServer.connect(url, "bytes=0-0", headers);
+        try { return c.getResponseCode(); }
+        finally { c.disconnect(); }
     }
 
     /** Sends the session to the TV, continuing from `resume` seconds. Runs on a worker thread. */
