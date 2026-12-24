@@ -42,6 +42,7 @@ public class MainActivity extends Activity {
     private volatile long irUntil;
     private volatile Runnable spelling;
     private Runnable routine;
+    private CastPanel casting;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -50,6 +51,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("tv", MODE_PRIVATE);
         tv = new SamsungWifi(prefs);
         wifi = prefs.getBoolean("wifi", false);
+        casting = new CastPanel(this, prefs, tv);
         buildUi();
     }
 
@@ -84,6 +86,8 @@ public class MainActivity extends Activity {
         tab(r, "123", new View.OnClickListener() { public void onClick(View v) { showNumbers(); } });
         tab(r, "Keyboard", new View.OnClickListener() { public void onClick(View v) { keyboard("", 1); } });
         tab(r, "Touchpad", new View.OnClickListener() { public void onClick(View v) { showTouchpad(); } });
+        tab(r, "Cast", new View.OnClickListener() { public void onClick(View v) { stopRepeat(); casting.show(pad); } });
+        for (int i = 0; i < r.getChildCount(); i++) ((Button) r.getChildAt(i)).setTextSize(14);
         r = row(root, 1.2f);
         Button mic = make(r, "\uD83C\uDFA4 Speak", 0xFF2E5AAC);
         mic.setTextSize(22);
@@ -251,6 +255,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (result != RESULT_OK || data == null) return;
+        if (request == CastPanel.PICK) {
+            if (data.getData() != null) casting.picked(data.getData());
+            return;
+        }
         ArrayList<String> heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
         if (heard == null || heard.isEmpty()) return;
         List<String> steps = Routines.find(prefs.getString("routines", Routines.EXAMPLE), heard.get(0));
@@ -414,7 +422,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void cast(final String videoId) {
+    void cast(final String videoId) {
         say("Sending to the TV");
         video.execute(new Runnable() {
             public void run() {

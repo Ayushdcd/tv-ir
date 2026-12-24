@@ -1,0 +1,87 @@
+package com.ayush.tvremote;
+
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Turns a link into video addresses. A direct video link is returned as it is; a web page is searched for
+ * the video files it names. Pages that build their player with scripts or protect it will give nothing.
+ */
+class PageVideo {
+    static List<String> find(String address) throws IOException {
+        List<String> found = new ArrayList<String>();
+        read(address, found, 1);
+        return found;
+    }
+
+    private static void read(String address, List<String> found, int depth) throws IOException {
+        HttpURLConnection c = CastServer.connect(address, null);
+        try {
+            if (c.getResponseCode() / 100 != 2) throw new IOException("The link replied " + c.getResponseCode() + ". It may have expired.");
+            String type = String.valueOf(c.getContentType()).toLowerCase(Locale.ROOT);
+            if (!type.contains("html")) {
+                found.add(address);
+                return;
+            }
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int n;
+            while (out.size() < 2000000 && (n = in.read(buffer)) >= 0) out.write(buffer, 0, n);
+            String html = out.toString("UTF-8");
+            String base = c.getURL().toString();
+            for (String v : extract(html, base)) if (!found.contains(v)) found.add(v);
+            // Players are often inside a frame.
+            if (found.isEmpty() && depth > 0) {
+                Matcher m = Pattern.compile("(?is)<iframe[^>]+?\\ssrc\\s*=\\s*[\"']([^\"']+)[\"']").matcher(html);
+                for (int i = 0; i < 3 && m.find(); i++) {
+                    try { read(new URL(new URL(base), m.group(1).replace("&amp;", "&")).toString(), found, depth - 1); }
+                    catch (IOException ignored) {}
+                }
+            }
+        } finally { c.disconnect(); }
+    }
+
+    /** Video addresses named anywhere in a page. */
+    static List<String> extract(String html, String base) {
+        String text = html.replace("\\/", "/").replace("\\u0026", "&");
+        String[] patterns = {
+                "(?is)<(?:video|source)\\b[^>]*?\\ssrc\\s*=\\s*[\"']([^\"']+)[\"']",
+                "(?is)<meta[^>]+?(?:property|name)\\s*=\\s*[\"']og:video(?::url|:secure_url)?[\"'][^>]*?content\\s*=\\s*[\"']([^\"']+)[\"']",
+                "(?i)[\"']([^\"'<>\\s]+\\.(?:mp4|m4v|mkv|webm|mov|m3u8)(?:\\?[^\"'<>\\s]*)?)[\"']"};
+        Set<String> out = new LinkedHashSet<String>();
+        for (String pattern : patterns) {
+            Matcher m = Pattern.compile(pattern).matcher(text);
+            while (m.find() && out.size() < 20) {
+                String v = m.group(1).replace("&amp;", "&");
+                // og:video can point at another web page holding a player.
+                if (v.startsWith("blob:") || v.startsWith("data:") || v.contains("/embed/")) continue;
+                try {
+                    URL u = new URL(new URL(base), v);
+                    if (u.getProtocol().startsWith("http")) out.add(u.toString());
+                } catch (MalformedURLException ignored) {}
+            }
+        }
+        return new ArrayList<String>(out);
+    }
+
+    /** The video ID if this is a YouTube link, which is played in the TV's YouTube app instead; otherwise null. */
+    static String youtubeId(String address) {
+        Matcher m = Pattern.compile("(?i)^https?://(?:(?:www\\.|m\\.)?youtube\\.com/(?:watch\\?(?:[^#]*&)?v=|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})")
+                .matcher(address.trim());
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** A short name for a link: its file name. */
+    static String title(String address) {
+        String path = address.split("[?#]")[0];
+        while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        try { name = URLDecoder.decode(name.replace("+", "%2B"), "UTF-8"); }
+        catch (Exception ignored) {}
+        return name.length() > 0 ? name : address;
+    }
+}

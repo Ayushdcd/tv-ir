@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ayush.tvremote" android:versionCode="12" android:versionName="5.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ayush.tvremote" android:versionCode="13" android:versionName="6.0">
   <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33"/>
   <uses-permission android:name="android.permission.TRANSMIT_IR"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.VIBRATE"/>
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
   <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <uses-feature android:name="android.hardware.consumerir" android:required="false"/>
   <application android:allowBackup="false" android:usesCleartextTraffic="true" android:label="Sam TV Remote">
     <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
@@ -17,6 +19,7 @@
     <activity android:name=".QuickActivity" android:exported="false" android:excludeFromRecents="true"
         android:taskAffinity="" android:screenOrientation="portrait"
         android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"/>
+    <service android:name=".CastService" android:exported="false"/>
     <service android:name=".QuickTile" android:exported="true" android:label="Sam TV Quick Remote"
         android:icon="@android:drawable/ic_menu_compass"
         android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
