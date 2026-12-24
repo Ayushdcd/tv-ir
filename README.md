@@ -4,7 +4,7 @@ Two small Android remote apps written in plain Java, with no third-party librari
 
 | Folder | App |
 | --- | --- |
-| `samsung-remote` | Samsung TV remote: IR and Wi-Fi control, voice commands, typing, YouTube playback (v5.0) |
+| `samsung-remote` | Samsung TV remote: IR and Wi-Fi control, voice commands, typing, YouTube playback (v6.0) |
 | `bpl-remote` | Power-code finder for a BPL TV over IR (NEC codes; not confirmed for BPL) |
 
 ## Build
@@ -58,3 +58,11 @@ Behaviour depends on the TV model, so confirm each feature on a real TV.
 - Spelling on the Hotstar keyboard
 - Move to a Gradle project
 - Split `MainActivity` into smaller classes
+
+## Cast, apps and your own buttons (v6.0)
+
+- **Cast tab:** *Add URL* takes a direct video link, a web page with a video file on it, or a YouTube link.
+  *Add file* picks a video on the phone. Tap a saved item to play it, long-press to remove it.
+- The phone passes the video to the TV, so keep it on the same Wi-Fi until the video ends.
+- Protected or script-built pages (Netflix, Hotstar and the like) cannot be cast this way.
+- **Apps** lists the apps on the TV. The two **+** buttons run a voice phrase or routine; long-press to change one.

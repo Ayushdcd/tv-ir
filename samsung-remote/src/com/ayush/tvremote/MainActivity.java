@@ -124,6 +124,10 @@ public class MainActivity extends Activity {
         key(r, "\u275A\u275A", 0xE0E052AD, KEY, false);
         key(r, "\u25A0", 0xE0E0629D, KEY, false);
         key(r, "\u25B6\u25B6", 0xE0E012ED, KEY, false);
+        r = row(root, 0.8f);
+        tab(r, "Apps", new View.OnClickListener() { public void onClick(View v) { showApps(); } });
+        custom(r, 0);
+        custom(r, 1);
         r = row(root, 0.7f);
         key(r, "", 0xE0E036C9, 0xFFB23B3B, false);
         key(r, "", 0xE0E028D7, 0xFF3D8F50, false);
@@ -133,6 +137,94 @@ public class MainActivity extends Activity {
 
         if (!wifi && (ir == null || !ir.hasIrEmitter()))
             Toast.makeText(this, "No IR blaster available on this phone", Toast.LENGTH_LONG).show();
+    }
+
+    private void showApps() {
+        if (tv.host().length() == 0) { say("Opening apps needs the TV on Wi-Fi. Tap Set up TV."); return; }
+        say("Getting the apps on your TV");
+        net.execute(new Runnable() {
+            public void run() {
+                List<String[]> found = new ArrayList<String[]>();
+                try { found = tv.installedApps(); } catch (Exception e) { say("Wi-Fi error: " + e.getMessage()); return; }
+                // Some TVs do not share their list, so offer the common ones.
+                if (found.isEmpty()) {
+                    String[][] common = {{SamsungWifi.YOUTUBE, "YouTube"}, {"3201907018807", "Netflix"},
+                            {"3201910019365", "Prime Video"}, {"3202006021121", "JioHotstar"},
+                            {"3201606009684", "Spotify"}, {"org.tizen.browser", "Internet browser"}};
+                    for (String[] a : common) found.add(a);
+                }
+                final List<String[]> apps = found;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isFinishing()) return;
+                        String[] names = new String[apps.size()];
+                        for (int i = 0; i < names.length; i++) names[i] = apps.get(i)[1];
+                        new AlertDialog.Builder(MainActivity.this).setTitle("Open on TV")
+                            .setItems(names, new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface d, final int i) {
+                                    net.execute(new Runnable() {
+                                        public void run() {
+                                            try { tv.openNamed(apps.get(i)[1]); }
+                                            catch (Exception e) { say(e.getMessage()); }
+                                        }
+                                    });
+                                }
+                            })
+                            .setNegativeButton("Cancel", null).show();
+                    }
+                });
+            }
+        });
+    }
+
+    /** A "+" button that the user fills with a command or routine of their own. */
+    private void custom(LinearLayout r, final int slot) {
+        final Button b = make(r, prefs.getString("label" + slot, "+"), 0xFF1C2333);
+        b.setMaxLines(2);
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz(v);
+                String command = prefs.getString("command" + slot, "");
+                if (command.length() == 0) { editCustom(b, slot); return; }
+                stopSpelling();
+                routine = null;
+                List<String> steps = Routines.find(prefs.getString("routines", Routines.EXAMPLE), command);
+                // Commas make it a routine of its own, such as "hdmi 1, volume up 3".
+                if (steps == null && command.contains(",")) steps = Routines.find("button = " + command, "button");
+                if (steps != null) runRoutine(steps);
+                else MainActivity.this.run(VoiceCommand.parse(command));
+            }
+        });
+        b.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) { editCustom(b, slot); return true; }
+        });
+    }
+
+    private void editCustom(final Button b, final int slot) {
+        LinearLayout form = column();
+        form.setPadding(dp(20), dp(8), dp(20), 0);
+        final EditText label = new EditText(this);
+        label.setHint("Button name, e.g. Netflix");
+        label.setSingleLine(true);
+        label.setText(prefs.getString("label" + slot, ""));
+        form.addView(label);
+        final EditText command = new EditText(this);
+        command.setHint("What it does, e.g. open netflix");
+        command.setSingleLine(true);
+        command.setText(prefs.getString("command" + slot, ""));
+        form.addView(command);
+        new AlertDialog.Builder(this).setTitle("Your button").setView(form)
+            .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) {
+                    String does = command.getText().toString().trim();
+                    String name = label.getText().toString().trim();
+                    if (does.length() == 0) name = "+";
+                    else if (name.length() == 0) name = does;
+                    prefs.edit().putString("command" + slot, does).putString("label" + slot, name).apply();
+                    b.setText(name);
+                }
+            })
+            .setNegativeButton("Cancel", null).show();
     }
 
     private void showArrows() {

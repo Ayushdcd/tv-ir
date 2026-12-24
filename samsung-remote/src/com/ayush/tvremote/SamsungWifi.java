@@ -167,7 +167,7 @@ class SamsungWifi {
             {"hotstar", "3202006021121"}, {"jiohotstar", "3202006021121"}, {"spotify", "3201606009684"}, {"browser", "org.tizen.browser"}};
 
     /** The TV's own list of installed apps as {id, name}; empty if this TV does not share it. */
-    private List<String[]> installedApps() throws Exception {
+    List<String[]> installedApps() throws Exception {
         connect();
         apps.clear();
         emit("ed.installedApp.get", null);
