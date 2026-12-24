@@ -351,6 +351,11 @@ public class MainActivity extends Activity {
             if (data.getData() != null) casting.picked(data.getData());
             return;
         }
+        if (request == CastPanel.PICK_SUBTITLE) {
+            if (data.getData() != null) casting.subtitlePicked(data.getData());
+            return;
+        }
+        if (request == CastPanel.PICK_WEB) { casting.webPicked(data); return; }
         ArrayList<String> heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
         if (heard == null || heard.isEmpty()) return;
         List<String> steps = Routines.find(prefs.getString("routines", Routines.EXAMPLE), heard.get(0));

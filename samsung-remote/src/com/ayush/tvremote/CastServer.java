@@ -29,6 +29,7 @@ class CastServer {
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final Map<String, Item> items = new ConcurrentHashMap<String, Item>();
     private final Map<String, String> types = new ConcurrentHashMap<String, String>();
+    private final Map<String, String> subtitles = new ConcurrentHashMap<String, String>();
     private volatile String allowed = "";
 
     static synchronized CastServer get() throws IOException {
@@ -72,7 +73,24 @@ class CastServer {
         return path.toString();
     }
 
+    /** Tells the TV where the subtitles of a video are, the way Samsung TVs expect. */
+    void subtitle(String videoPath, String url) { subtitles.put(videoPath, url); }
+
+    static Item bytes(final byte[] data) {
+        return new Item() {
+            public Part open(long from, long to) throws IOException {
+                Part p = new Part();
+                p.in = new ByteArrayInputStream(data);
+                skip(p.in, from);
+                p.start = from;
+                p.total = data.length;
+                return p;
+            }
+        };
+    }
+
     static String mime(String extension) {
+        if (extension.equals("srt")) return "text/srt";
         if (extension.equals("mkv")) return "video/x-mkv";
         if (extension.equals("webm")) return "video/webm";
         if (extension.equals("avi")) return "video/x-msvideo";
@@ -88,10 +106,13 @@ class CastServer {
         return m.find() ? m.group(1) : "mp4";
     }
 
-    static Item remote(final String address) {
+    static Item remote(String address) { return remote(address, null); }
+
+    /** headers are sent to the website, for sites that only serve their own visitors. */
+    static Item remote(final String address, final Map<String, String> headers) {
         return new Item() {
             public Part open(long from, long to) throws IOException {
-                HttpURLConnection c = connect(address, "bytes=" + from + "-" + (to < 0 ? "" : String.valueOf(to)));
+                HttpURLConnection c = connect(address, "bytes=" + from + "-" + (to < 0 ? "" : String.valueOf(to)), headers);
                 int code = c.getResponseCode();
                 if (code != 200 && code != 206) throw new IOException("The video link replied " + code);
                 Part p = new Part();
@@ -112,7 +133,9 @@ class CastServer {
     }
 
     /** Opens a web address, following redirects, including ones between http and https. */
-    static HttpURLConnection connect(String address, String range) throws IOException {
+    static HttpURLConnection connect(String address, String range) throws IOException { return connect(address, range, null); }
+
+    static HttpURLConnection connect(String address, String range, Map<String, String> headers) throws IOException {
         for (int i = 0; i < 6; i++) {
             URL url = new URL(address);
             if (!url.getProtocol().equals("http") && !url.getProtocol().equals("https"))
@@ -123,6 +146,12 @@ class CastServer {
             c.setReadTimeout(30000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) SamTVRemote");
             c.setRequestProperty("Accept-Encoding", "identity");
+            if (headers != null)
+                for (Map.Entry<String, String> h : headers.entrySet()) {
+                    // A login cookie belongs to the first site only, so it is not carried across a redirect.
+                    if (h.getKey().equals("Cookie") && i > 0) continue;
+                    c.setRequestProperty(h.getKey(), h.getValue());
+                }
             if (range != null) c.setRequestProperty("Range", range);
             int code = c.getResponseCode();
             if (code < 300 || code >= 400 || c.getHeaderField("Location") == null) return c;
@@ -176,6 +205,7 @@ class CastServer {
             h.append("Content-Type: ").append(types.get(words[1])).append("\r\nAccept-Ranges: bytes\r\n");
             if (partial) h.append("Content-Range: bytes ").append(start).append('-').append(last).append('/').append(part.total).append("\r\n");
             if (length >= 0) h.append("Content-Length: ").append(length).append("\r\n");
+            if (subtitles.containsKey(words[1])) h.append("CaptionInfo.sec: ").append(subtitles.get(words[1])).append("\r\n");
             h.append("transferMode.dlna.org: Streaming\r\n")
                     .append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
                     .append("Connection: close\r\n\r\n");

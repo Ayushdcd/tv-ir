@@ -10,6 +10,8 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
+import android.os.Handler;
+import android.view.Gravity;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.provider.OpenableColumns;
@@ -24,7 +26,24 @@ import java.util.concurrent.Executors;
 
 /** The Cast tab: saved links and phone videos that can be played on the TV. */
 class CastPanel {
-    static final int PICK = 2;
+    static final int PICK = 2, PICK_SUBTITLE = 3, PICK_WEB = 4;
+
+    /** What is playing now, kept so that quality and subtitles can be changed. */
+    private static class Session {
+        final String title;
+        String address;
+        Map<String, String> headers;
+        byte[] subtitle;
+        final List<String> captions = new ArrayList<String>();
+        final List<String[]> qualities = new ArrayList<String[]>();
+        Session(String title, String address) { this.title = title; this.address = address; }
+    }
+
+    private interface Action { void run() throws Exception; }
+
+    private static volatile Session session;
+    private AlertDialog controls;
+    private TextView heading;
     private final MainActivity app;
     private final SharedPreferences prefs;
     private final SamsungWifi tv;
@@ -44,12 +63,16 @@ class CastPanel {
         LinearLayout top = bar();
         status = new TextView(app);
         status.setTextColor(Color.LTGRAY);
+        status.setPadding(app.dp(8), 0, 0, 0);
         top.addView(status, new LinearLayout.LayoutParams(0, -2, 2));
         button(top, "Retry", new View.OnClickListener() { public void onClick(View v) { check(); } });
-        button(top, "Stop", new View.OnClickListener() { public void onClick(View v) { stop(); } });
+        button(top, "Player", new View.OnClickListener() {
+            public void onClick(View v) { if (session == null) say("Nothing is playing yet."); else player(); }
+        });
         LinearLayout add = bar();
         button(add, "Add URL", new View.OnClickListener() { public void onClick(View v) { addUrl(); } });
         button(add, "Add file", new View.OnClickListener() { public void onClick(View v) { addFile(); } });
+        button(add, "Website", new View.OnClickListener() { public void onClick(View v) { website(""); } });
 
         ScrollView scroll = new ScrollView(app);
         LinearLayout list = app.column();
@@ -216,23 +239,28 @@ class CastPanel {
         work.execute(new Runnable() {
             public void run() {
                 try {
-                    if (address.startsWith("content:")) { send(name, CastServer.extension(name), file(Uri.parse(address))); return; }
+                    if (address.startsWith("content:")) {
+                        Session s = new Session(name, address);
+                        send(s, 0);
+                        return;
+                    }
                     final List<String> found = PageVideo.find(address);
-                    if (found.isEmpty()) { say("No video file found on that page. It may be protected or built by scripts."); return; }
-                    if (found.size() == 1) { sendLink(found.get(0)); return; }
+                    if (found.isEmpty()) {
+                        say("The page hides its video. Play it here and tap the videos button.");
+                        app.runOnUiThread(new Runnable() { public void run() { website(address); } });
+                        return;
+                    }
+                    if (found.size() == 1) { start(found.get(0), found, null, null); return; }
                     app.runOnUiThread(new Runnable() {
                         public void run() {
                             if (app.isFinishing()) return;
                             String[] names = new String[found.size()];
-                            for (int i = 0; i < names.length; i++) names[i] = PageVideo.title(found.get(i));
+                            for (int i = 0; i < names.length; i++) names[i] = PageVideo.label(found.get(i));
                             new AlertDialog.Builder(app).setTitle("Videos on this page")
                                 .setItems(names, new DialogInterface.OnClickListener() {
                                     public void onClick(DialogInterface d, final int i) {
                                         work.execute(new Runnable() {
-                                            public void run() {
-                                                try { sendLink(found.get(i)); }
-                                                catch (Exception e) { say(e.getMessage()); }
-                                            }
+                                            public void run() { start(found.get(i), found, null, null); }
                                         });
                                     }
                                 })
@@ -244,18 +272,32 @@ class CastPanel {
         });
     }
 
-    private void sendLink(String url) throws Exception {
-        String extension = CastServer.extension(url);
-        // A playlist points at many other files, so the TV has to fetch it itself.
-        if (extension.equals("m3u8")) {
-            Dlna.play(tv.host(), url, PageVideo.title(url), CastServer.mime(extension));
-            say("Sent a live/playlist stream. Not every TV can play these.");
-            return;
-        }
-        send(PageVideo.title(url), extension, CastServer.remote(url));
+    /** Plays one of the videos a page offered. Runs on a worker thread. */
+    private void start(String url, List<String> others, Map<String, String> headers, List<String> captions) {
+        try {
+            Session s = new Session(PageVideo.title(url), url);
+            s.headers = headers;
+            if (captions != null) s.captions.addAll(captions);
+            // Other files that name a quality are offered as quality choices.
+            for (String o : others)
+                if (PageVideo.quality(o).length() > 0) s.qualities.add(new String[]{PageVideo.quality(o), o});
+            if (s.qualities.size() < 2) s.qualities.clear();
+            if (CastServer.extension(url).equals("m3u8")) {
+                List<String[]> v = PageVideo.variants(new String(PageVideo.download(url, headers, 500000), "UTF-8"), url);
+                if (!v.isEmpty()) {
+                    s.qualities.clear();
+                    s.qualities.add(new String[]{"Auto", url});
+                    s.qualities.addAll(v);
+                }
+            }
+            send(s, 0);
+        } catch (Exception e) { say("Could not play: " + e.getMessage()); }
     }
 
-    private void send(String title, String extension, CastServer.Item item) throws Exception {
+    /** Sends the session to the TV, continuing from `resume` seconds. Runs on a worker thread. */
+    private synchronized void send(final Session s, int resume) throws Exception {
+        String extension = CastServer.extension(s.address.startsWith("content:") ? s.title : s.address);
+        String video, subtitle = null;
         // The TV must be given the phone's address on the network they share.
         DatagramSocket probe = new DatagramSocket();
         String own;
@@ -264,25 +306,257 @@ class CastPanel {
             own = probe.getLocalAddress().getHostAddress();
         } finally { probe.close(); }
         CastServer server = CastServer.get();
-        String url = "http://" + own + ":" + server.port() + server.add(tv.host(), extension, item);
+        String base = "http://" + own + ":" + server.port();
+        if (s.subtitle != null) subtitle = base + server.add(tv.host(), "srt", CastServer.bytes(s.subtitle));
+        // A playlist points at many other files, so the TV has to fetch it itself.
+        if (extension.equals("m3u8")) video = s.address;
+        else {
+            String path = server.add(tv.host(), extension, s.address.startsWith("content:")
+                    ? file(Uri.parse(s.address)) : CastServer.remote(s.address, s.headers));
+            if (subtitle != null) server.subtitle(path, subtitle);
+            video = base + path;
+        }
         app.startService(new Intent(app, CastService.class));
         try {
-            Dlna.play(tv.host(), url, title, CastServer.mime(extension));
+            Dlna.play(tv.host(), video, s.title, CastServer.mime(extension), subtitle);
         } catch (Exception e) {
             app.startService(new Intent(app, CastService.class).setAction("stop"));
             throw e;
         }
-        say("Playing on the TV. Keep the phone on this Wi-Fi.");
+        session = s;
+        say(extension.equals("m3u8") ? "Sent a stream. Not every TV can play these." : "Playing on the TV. Keep the phone on this Wi-Fi.");
+        app.runOnUiThread(new Runnable() { public void run() { player(); } });
+        if (resume > 0) {
+            // The TV only accepts a jump once the video has started.
+            for (int i = 0; i < 20 && !Dlna.state(tv.host()).equals("PLAYING"); i++) Thread.sleep(500);
+            Dlna.seek(tv.host(), resume);
+        }
+    }
+
+    /** Sends the session again after its quality or subtitles changed, from the same place. */
+    private void reload(final Session s, final String address, final byte[] subtitle) {
+        say("Restarting the video where it was");
+        work.execute(new Runnable() {
+            public void run() {
+                String before = s.address;
+                byte[] old = s.subtitle;
+                try {
+                    int at = 0;
+                    try { at = Dlna.position(tv.host())[0]; } catch (Exception ignored) {}
+                    s.address = address;
+                    s.subtitle = subtitle;
+                    send(s, at);
+                } catch (Exception e) {
+                    s.address = before;
+                    s.subtitle = old;
+                    say("Could not change it: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    private void command(final Action action) {
+        work.execute(new Runnable() {
+            public void run() {
+                try { action.run(); }
+                catch (Exception e) { say(e.getMessage()); }
+            }
+        });
+    }
+
+    /** The player screen: seek bar, playback buttons, subtitles and quality. */
+    private void player() {
+        if (app.isFinishing() || session == null || (controls != null && controls.isShowing())) {
+            if (controls != null && controls.isShowing()) heading.setText(session.title);
+            return;
+        }
+        LinearLayout form = app.column();
+        form.setPadding(app.dp(16), app.dp(8), app.dp(16), app.dp(8));
+        heading = new TextView(app);
+        heading.setText(session.title);
+        heading.setMaxLines(2);
+        form.addView(heading);
+        final SeekBar bar = new SeekBar(app);
+        form.addView(bar, new LinearLayout.LayoutParams(-1, app.dp(48)));
+        final TextView time = new TextView(app);
+        time.setGravity(Gravity.CENTER);
+        form.addView(time);
+        LinearLayout r = row(form);
+        final boolean[] dragging = {false};
+        final boolean[] paused = {false};
+        button(r, "-10 s", new View.OnClickListener() { public void onClick(View v) { jump(bar, -10); } });
+        final Button toggle = button(r, "Pause", null);
+        toggle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                final boolean resume = paused[0];
+                command(new Action() {
+                    public void run() throws Exception { if (resume) Dlna.resume(tv.host()); else Dlna.pause(tv.host()); }
+                });
+            }
+        });
+        button(r, "+30 s", new View.OnClickListener() { public void onClick(View v) { jump(bar, 30); } });
+        r = row(form);
+        button(r, "Subtitles", new View.OnClickListener() { public void onClick(View v) { subtitles(); } });
+        button(r, "Quality", new View.OnClickListener() { public void onClick(View v) { quality(); } });
+        button(r, "Stop", new View.OnClickListener() { public void onClick(View v) { stop(); controls.dismiss(); } });
+
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar b, int at, boolean user) {
+                if (user) time.setText(Subtitles.clock(at) + " / " + Subtitles.clock(b.getMax()));
+            }
+            public void onStartTrackingTouch(SeekBar b) { dragging[0] = true; }
+            public void onStopTrackingTouch(SeekBar b) {
+                dragging[0] = false;
+                final int at = b.getProgress();
+                command(new Action() { public void run() throws Exception { Dlna.seek(tv.host(), at); } });
+            }
+        });
+        controls = new AlertDialog.Builder(app).setTitle("Playing on TV").setView(form).setNegativeButton("Close", null).create();
+        final AlertDialog shown = controls;
+        final Handler ui = new Handler();
+        // Asks the TV where it is, once a second, while this screen is open.
+        final Runnable tick = new Runnable() {
+            public void run() {
+                final Runnable again = this;
+                if (!shown.isShowing()) return;
+                work.execute(new Runnable() {
+                    public void run() {
+                        int[] p = null;
+                        String state = "";
+                        try { p = Dlna.position(tv.host()); state = Dlna.state(tv.host()); } catch (Exception ignored) {}
+                        final int[] at = p;
+                        final String now = state;
+                        app.runOnUiThread(new Runnable() {
+                            public void run() {
+                                paused[0] = now.startsWith("PAUSED");
+                                toggle.setText(paused[0] ? "Play" : "Pause");
+                                if (at != null && at[1] > 0 && !dragging[0]) {
+                                    bar.setMax(at[1]);
+                                    bar.setProgress(at[0]);
+                                    time.setText(Subtitles.clock(at[0]) + " / " + Subtitles.clock(at[1]));
+                                }
+                                ui.postDelayed(again, 1000);
+                            }
+                        });
+                    }
+                });
+            }
+        };
+        controls.show();
+        ui.post(tick);
+    }
+
+    private void jump(SeekBar bar, int by) {
+        final int to = Math.max(0, Math.min(bar.getMax(), bar.getProgress() + by));
+        bar.setProgress(to);
+        command(new Action() { public void run() throws Exception { Dlna.seek(tv.host(), to); } });
+    }
+
+    private void quality() {
+        final Session s = session;
+        if (s.qualities.isEmpty()) {
+            say("This link has only one quality. For YouTube, use the TV's own settings.");
+            return;
+        }
+        String[] names = new String[s.qualities.size()];
+        for (int i = 0; i < names.length; i++) names[i] = s.qualities.get(i)[0];
+        new AlertDialog.Builder(app).setTitle("Quality").setItems(names, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int i) { reload(s, s.qualities.get(i)[1], s.subtitle); }
+        }).show();
+    }
+
+    private void subtitles() {
+        final Session s = session;
+        final List<String> names = new ArrayList<String>();
+        for (String c : s.captions) names.add("From the page: " + PageVideo.title(c));
+        names.add("Choose a file on this phone");
+        names.add("Paste a subtitle link");
+        names.add("Off");
+        new AlertDialog.Builder(app).setTitle("Subtitles (SRT or VTT)")
+            .setItems(names.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int i) {
+                    if (i < s.captions.size()) subtitleLink(s, s.captions.get(i));
+                    else if (i == s.captions.size()) {
+                        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        pick.addCategory(Intent.CATEGORY_OPENABLE);
+                        pick.setType("*/*");
+                        try { app.startActivityForResult(pick, PICK_SUBTITLE); }
+                        catch (ActivityNotFoundException e) { say("This phone has no file picker."); }
+                    } else if (i == s.captions.size() + 1) {
+                        final EditText box = new EditText(app);
+                        box.setHint("https://...srt");
+                        new AlertDialog.Builder(app).setTitle("Subtitle link").setView(box)
+                            .setPositiveButton("Use", new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface d, int w) { subtitleLink(s, box.getText().toString().trim()); }
+                            })
+                            .setNegativeButton("Cancel", null).show();
+                    } else reload(s, s.address, null);
+                }
+            }).show();
+    }
+
+    private void subtitleLink(final Session s, final String url) {
+        work.execute(new Runnable() {
+            public void run() {
+                try { useSubtitle(s, PageVideo.download(url, s.headers, 2000000)); }
+                catch (Exception e) { say("Subtitles: " + e.getMessage()); }
+            }
+        });
+    }
+
+    private void useSubtitle(Session s, byte[] file) throws Exception {
+        if (CastServer.extension(s.address).equals("m3u8")) { say("Subtitles cannot be added to a stream."); return; }
+        reload(s, s.address, Subtitles.toSrt(file));
+    }
+
+    void subtitlePicked(final Uri uri) {
+        final Session s = session;
+        if (s == null) { say("Play the video again, then add subtitles."); return; }
+        work.execute(new Runnable() {
+            public void run() {
+                try {
+                    InputStream in = app.getContentResolver().openInputStream(uri);
+                    try { useSubtitle(s, PageVideo.read(in, 2000000)); }
+                    finally { in.close(); }
+                } catch (Exception e) { say("Subtitles: " + e.getMessage()); }
+            }
+        });
+    }
+
+    void website(String url) {
+        Intent i = new Intent(app, BrowserActivity.class).putExtra("url", url);
+        app.startActivityForResult(i, PICK_WEB);
+    }
+
+    /** A video chosen on the website screen. */
+    void webPicked(Intent data) {
+        if (tv.host().length() == 0) { say("Tap Set up TV first."); return; }
+        final String url = data.getStringExtra("url");
+        final Map<String, String> headers = new HashMap<String, String>();
+        String[][] sent = {{"Referer", "referer"}, {"User-Agent", "agent"}, {"Cookie", "cookie"}};
+        for (String[] h : sent)
+            if (data.getStringExtra(h[1]) != null) headers.put(h[0], data.getStringExtra(h[1]));
+        final List<String> videos = data.getStringArrayListExtra("videos");
+        final List<String> captions = data.getStringArrayListExtra("captions");
+        say("Getting the video");
+        work.execute(new Runnable() {
+            public void run() { start(url, videos, headers, captions); }
+        });
     }
 
     private void stop() {
-        work.execute(new Runnable() {
-            public void run() {
+        command(new Action() {
+            public void run() throws Exception {
                 try { Dlna.stop(tv.host()); say("Stopped."); }
-                catch (Exception e) { say(e.getMessage()); }
-                app.startService(new Intent(app, CastService.class).setAction("stop"));
+                finally { app.startService(new Intent(app, CastService.class).setAction("stop")); }
             }
         });
+    }
+
+    private LinearLayout row(LinearLayout parent) {
+        LinearLayout r = new LinearLayout(app);
+        parent.addView(r, new LinearLayout.LayoutParams(-1, app.dp(56)));
+        return r;
     }
 
     private CastServer.Item file(final Uri uri) {

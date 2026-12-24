@@ -43,6 +43,15 @@ public class CastTest {
         String link = "https://host.example/ff_get/1/My.Film.%5BX%5D.mp4?st=abc&e=1";
         check(PageVideo.title(link).equals("My.Film.[X].mp4") && CastServer.extension(link).equals("mp4"), "names");
         check(CastServer.extension("a.MKV").equals("mkv"), "mkv");
+        check(PageVideo.quality("https://a.example/v/film_720p.mp4?x=1080").equals("720p"), "quality");
+        check(PageVideo.quality("https://a.example/1080/index.m3u8").equals("1080p"), "quality folder");
+        check(PageVideo.quality(link).equals(""), "no quality");
+        List<String[]> v = PageVideo.variants("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n"
+                + "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhi/index.m3u8\n", "https://e.example/m/master.m3u8");
+        check(v.size() == 2 && v.get(0)[0].equals("1080p") && v.get(1)[1].equals("https://e.example/m/low.m3u8"), "variants");
+        String srt = new String(Subtitles.toSrt("WEBVTT\n\n00:01.000 --> 00:02.500 line:80%\n<i>\u0D28\u0D2E</i>\n".getBytes("UTF-8")), "UTF-8");
+        check(srt.startsWith("\uFEFF1\r\n00:00:01,000 --> 00:00:02,500\r\n\u0D28\u0D2E\r\n"), srt);
+        check(Subtitles.clock(3725).equals("1:02:05") && Subtitles.seconds("01:02:05.000") == 3725 && Subtitles.seconds("NOT_IMPLEMENTED") == 0, "clock");
         System.out.println("casting ok");
         System.exit(0);
     }

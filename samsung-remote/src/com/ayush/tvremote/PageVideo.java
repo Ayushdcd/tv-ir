@@ -45,6 +45,63 @@ class PageVideo {
         } finally { c.disconnect(); }
     }
 
+    /** The quality a link names, such as "720p", or "" if it names none. */
+    static String quality(String address) {
+        Matcher m = Pattern.compile("(?i)(?<![0-9])(2160|1440|1080|720|480|360|240|144)p?(?![0-9a-z])").matcher(address.split("[?#]")[0]);
+        return m.find() ? m.group(1) + "p" : "";
+    }
+
+    static String label(String address) {
+        String q = quality(address);
+        return (q.length() > 0 ? q + "  " : "") + title(address);
+    }
+
+    /** The qualities listed by an HLS master playlist as {label, address}, best first. Empty for other playlists. */
+    static List<String[]> variants(String playlist, String base) {
+        List<String[]> out = new ArrayList<String[]>();
+        final Map<String[], Long> rate = new IdentityHashMap<String[], Long>();
+        String info = null;
+        for (String line : playlist.split("\\r?\\n")) {
+            line = line.trim();
+            if (line.startsWith("#EXT-X-STREAM-INF:")) info = line;
+            else if (info != null && line.length() > 0 && !line.startsWith("#")) {
+                Matcher size = Pattern.compile("RESOLUTION=\\d+x(\\d+)").matcher(info);
+                Matcher band = Pattern.compile("[:,]BANDWIDTH=(\\d+)").matcher(info);
+                long bits = band.find() ? Long.parseLong(band.group(1)) : 0;
+                String label = size.find() ? size.group(1) + "p" : bits / 1000 + " kbps";
+                try {
+                    String[] v = {label, new URL(new URL(base), line).toString()};
+                    rate.put(v, bits);
+                    out.add(v);
+                } catch (MalformedURLException ignored) {}
+                info = null;
+            }
+        }
+        Collections.sort(out, new Comparator<String[]>() {
+            public int compare(String[] a, String[] b) { return rate.get(b).compareTo(rate.get(a)); }
+        });
+        return out;
+    }
+
+    static byte[] download(String address, Map<String, String> headers, int limit) throws IOException {
+        HttpURLConnection c = CastServer.connect(address, null, headers);
+        try {
+            if (c.getResponseCode() / 100 != 2) throw new IOException("The link replied " + c.getResponseCode() + ".");
+            return read(c.getInputStream(), limit);
+        } finally { c.disconnect(); }
+    }
+
+    static byte[] read(InputStream in, int limit) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int n;
+        while ((n = in.read(buffer)) >= 0) {
+            out.write(buffer, 0, n);
+            if (out.size() > limit) throw new IOException("The file is too large.");
+        }
+        return out.toByteArray();
+    }
+
     /** Video addresses named anywhere in a page. */
     static List<String> extract(String html, String base) {
         String text = html.replace("\\/", "/").replace("\\u0026", "&");

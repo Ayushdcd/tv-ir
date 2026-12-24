@@ -9,20 +9,65 @@ import java.util.regex.Pattern;
 class Dlna {
     private static final String SERVICE = "urn:schemas-upnp-org:service:AVTransport:1";
 
-    static void play(String tvIp, String videoUrl, String title, String mime) throws Exception {
-        String control = controlUrl(description(tvIp));
+    private static String control, controlFor;
+
+    private static synchronized String control(String tvIp) throws IOException {
+        if (!tvIp.equals(controlFor)) {
+            control = controlUrl(description(tvIp));
+            controlFor = tvIp;
+        }
+        return control;
+    }
+
+    /** Forgets the TV's address for its player, after a failure. */
+    private static synchronized void forget() { controlFor = null; }
+
+    /** subtitleUrl may be null. */
+    static void play(String tvIp, String videoUrl, String title, String mime, String subtitleUrl) throws Exception {
+        forget();
+        String control = control(tvIp);
         try { soap(control, "Stop", ""); } catch (IOException ignored) {}
         String didl = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" "
-                + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">"
+                + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" xmlns:sec=\"http://www.sec.co.kr/\">"
                 + "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>" + escape(title) + "</dc:title>"
                 + "<upnp:class>object.item.videoItem</upnp:class>"
-                + "<res protocolInfo=\"http-get:*:" + mime + ":DLNA.ORG_OP=01\">" + escape(videoUrl) + "</res></item></DIDL-Lite>";
+                + "<res protocolInfo=\"http-get:*:" + mime + ":DLNA.ORG_OP=01\">" + escape(videoUrl) + "</res>" + captions(subtitleUrl) + "</item></DIDL-Lite>";
         soap(control, "SetAVTransportURI",
                 "<CurrentURI>" + escape(videoUrl) + "</CurrentURI><CurrentURIMetaData>" + escape(didl) + "</CurrentURIMetaData>");
         soap(control, "Play", "<Speed>1</Speed>");
     }
 
-    static void stop(String tvIp) throws Exception { soap(controlUrl(description(tvIp)), "Stop", ""); }
+    private static String captions(String url) {
+        if (url == null) return "";
+        String u = escape(url);
+        return "<sec:CaptionInfo sec:type=\"srt\">" + u + "</sec:CaptionInfo><sec:CaptionInfoEx sec:type=\"srt\">" + u
+                + "</sec:CaptionInfoEx><res protocolInfo=\"http-get:*:text/srt:*\">" + u + "</res>";
+    }
+
+    static void stop(String tvIp) throws Exception { soap(control(tvIp), "Stop", ""); }
+
+    static void pause(String tvIp) throws Exception { soap(control(tvIp), "Pause", ""); }
+
+    static void resume(String tvIp) throws Exception { soap(control(tvIp), "Play", "<Speed>1</Speed>"); }
+
+    static void seek(String tvIp, int seconds) throws Exception {
+        soap(control(tvIp), "Seek", "<Unit>REL_TIME</Unit><Target>" + Subtitles.clock(seconds) + "</Target>");
+    }
+
+    /** {seconds played, length in seconds}; zeros where the TV does not know. */
+    static int[] position(String tvIp) throws Exception {
+        String xml = soap(control(tvIp), "GetPositionInfo", "");
+        return new int[]{Subtitles.seconds(tag(xml, "RelTime")), Subtitles.seconds(tag(xml, "TrackDuration"))};
+    }
+
+    /** PLAYING, PAUSED_PLAYBACK, STOPPED, TRANSITIONING and so on. */
+    static String state(String tvIp) throws Exception { return tag(soap(control(tvIp), "GetTransportInfo", ""), "CurrentTransportState"); }
+
+    private static String tag(String xml, String name) {
+        Matcher m = Pattern.compile("<" + name + ">([^<]*)</" + name + ">").matcher(xml);
+        return m.find() ? m.group(1) : "";
+    }
+
 
     /** Where the TV describes its media player. Asks the TV, then falls back to Samsung's usual address. */
     private static String description(String tvIp) throws IOException {
@@ -66,7 +111,7 @@ class Dlna {
         throw new IOException("This TV does not accept videos from a phone.");
     }
 
-    private static void soap(String control, String action, String arguments) throws IOException {
+    private static String soap(String control, String action, String arguments) throws IOException {
         String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
                 + "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:" + action + " xmlns:u=\"" + SERVICE
                 + "\"><InstanceID>0</InstanceID>" + arguments + "</u:" + action + "></s:Body></s:Envelope>";
@@ -79,7 +124,7 @@ class Dlna {
         c.setRequestProperty("SOAPACTION", "\"" + SERVICE + "#" + action + "\"");
         c.getOutputStream().write(body.getBytes("UTF-8"));
         int code = c.getResponseCode();
-        if (code / 100 == 2) return;
+        if (code / 100 == 2) return read(c.getInputStream());
         InputStream error = c.getErrorStream();
         Matcher m = Pattern.compile("<errorDescription>([^<]*)</errorDescription>").matcher(error == null ? "" : read(error));
         throw new IOException("TV refused to " + action + ": " + (m.find() ? m.group(1) : "error " + code));
