@@ -45,7 +45,7 @@ class CastPanel {
     private interface Action { void run() throws Exception; }
 
     private static volatile Session session;
-    private static volatile boolean downloading;
+    static volatile boolean downloading;
     /** The saved link whose video is being chosen. */
     private volatile String link;
     private AlertDialog controls;
@@ -533,6 +533,11 @@ class CastPanel {
                 catch (Exception e) { say(e.getMessage()); }
             }
         });
+    }
+
+    /** Opens the player from outside this tab, if something was cast. */
+    void showPlayer() {
+        if (session != null) player();
     }
 
     /** The player screen: seek bar, playback buttons, subtitles and quality. */

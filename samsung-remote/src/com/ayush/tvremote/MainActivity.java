@@ -53,6 +53,14 @@ public class MainActivity extends Activity {
         wifi = prefs.getBoolean("wifi", false);
         casting = new CastPanel(this, prefs, tv);
         buildUi();
+        if (getIntent().getBooleanExtra("player", false)) casting.showPlayer();
+    }
+
+    /** The casting notification was tapped. */
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        if (i.getBooleanExtra("player", false)) casting.showPlayer();
     }
 
     void buildUi() {
