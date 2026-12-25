@@ -2,6 +2,8 @@ package com.ayush.tvremote;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
@@ -16,6 +18,7 @@ import java.util.*;
 /** A web page on the phone that notes the video files the page loads, so one can be sent to the TV. */
 public class BrowserActivity extends Activity {
     private WebView web;
+    private ValueCallback<android.net.Uri[]> chooser;
     private EditText address;
     private Button videos;
     private final Set<String> found = Collections.synchronizedSet(new LinkedHashSet<String>());
@@ -52,11 +55,47 @@ public class BrowserActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            // Lets a page ask for a file, such as a .torrent to add.
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<android.net.Uri[]> answer, FileChooserParams params) {
+                if (chooser != null) chooser.onReceiveValue(null);
+                chooser = answer;
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                try { startActivityForResult(pick, 1); }
+                catch (android.content.ActivityNotFoundException e) {
+                    chooser = null;
+                    return false;
+                }
+                return true;
+            }
+        });
+        // A tap on a file's download button offers it to the TV.
+        web.setDownloadListener(new DownloadListener() {
+            public void onDownloadStart(final String url, String agent, String disposition, String type, long length) {
+                final String name = URLUtil.guessFileName(url, disposition, type);
+                boolean video = String.valueOf(type).startsWith("video/")
+                        || name.toLowerCase(Locale.ROOT).matches(".*\\.(mp4|m4v|mkv|webm|mov|avi|ts)");
+                if (!video) {
+                    Toast.makeText(BrowserActivity.this, "Not a video file: " + name, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                new AlertDialog.Builder(BrowserActivity.this).setTitle(name)
+                    .setMessage(length > 0 ? length / 1000000 + " MB" : "Video")
+                    .setPositiveButton("Play on TV", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) { send(url, Collections.singletonList(url), name); }
+                    })
+                    .setNegativeButton("Cancel", null).show();
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, String url) {
                 // Adverts try to open other apps; stay on web pages.
+                if (url.startsWith("magnet:")) {
+                    ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("magnet", url));
+                    Toast.makeText(BrowserActivity.this, "Magnet link copied. Paste it into Seedr.", Toast.LENGTH_LONG).show();
+                }
                 return !url.startsWith("http://") && !url.startsWith("https://");
             }
 
@@ -99,20 +138,30 @@ public class BrowserActivity extends Activity {
         String[] names = new String[list.size()];
         for (int i = 0; i < names.length; i++) names[i] = PageVideo.label(list.get(i));
         new AlertDialog.Builder(this).setTitle("Play on TV").setItems(names, new DialogInterface.OnClickListener() {
-            public void onClick(DialogInterface d, int i) {
-                String url = list.get(i);
-                // The website may only serve the video to a visitor that looks like this one.
-                Intent out = new Intent().putExtra("url", url)
-                        .putExtra("videos", new ArrayList<String>(list))
-                        .putExtra("referer", web.getUrl())
-                        .putExtra("agent", web.getSettings().getUserAgentString())
-                        .putExtra("cookie", CookieManager.getInstance().getCookie(url))
-                        .putExtra("title", web.getTitle());
-                synchronized (captions) { out.putExtra("captions", new ArrayList<String>(captions)); }
-                setResult(RESULT_OK, out);
-                finish();
-            }
+            public void onClick(DialogInterface d, int i) { send(list.get(i), list, web.getTitle()); }
         }).show();
+    }
+
+    /** Hands the chosen video back to the remote. */
+    private void send(String url, List<String> all, String title) {
+        // The website may only serve the video to a visitor that looks like this one.
+        Intent out = new Intent().putExtra("url", url)
+                .putExtra("videos", new ArrayList<String>(all))
+                .putExtra("referer", web.getUrl())
+                .putExtra("agent", web.getSettings().getUserAgentString())
+                .putExtra("cookie", CookieManager.getInstance().getCookie(url))
+                .putExtra("title", title);
+        synchronized (captions) { out.putExtra("captions", new ArrayList<String>(captions)); }
+        setResult(RESULT_OK, out);
+        finish();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (chooser == null) return;
+        chooser.onReceiveValue(result == RESULT_OK && data != null && data.getData() != null
+                ? new android.net.Uri[]{data.getData()} : null);
+        chooser = null;
     }
 
     @Override
@@ -122,6 +171,8 @@ public class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // Keeps sign-ins for next time.
+        CookieManager.getInstance().flush();
         web.destroy();
         super.onDestroy();
     }

@@ -85,6 +85,8 @@ class CastPanel {
         button(add, "YouTube", new View.OnClickListener() {
             public void onClick(View v) { app.startActivity(new Intent(app, BrowseActivity.class)); }
         });
+        button(add, "Seedr", new View.OnClickListener() { public void onClick(View v) { website("https://www.seedr.cc/"); } });
+        for (int i = 0; i < add.getChildCount(); i++) ((Button) add.getChildAt(i)).setTextSize(12);
 
         ScrollView scroll = new ScrollView(app);
         LinearLayout list = app.column();
