@@ -69,7 +69,7 @@ class CastPanel {
         pad.removeAllViews();
         LinearLayout top = bar();
         status = new TextView(app);
-        status.setTextColor(Color.LTGRAY);
+        status.setTextColor(Ui.MUTED);
         status.setTextSize(12);
         status.setMaxLines(3);
         status.setPadding(app.dp(8), 0, 0, 0);
@@ -79,12 +79,12 @@ class CastPanel {
             public void onClick(View v) { if (session == null) say("Nothing is playing yet."); else player(); }
         });
         LinearLayout add = bar();
-        button(add, "Add URL", new View.OnClickListener() { public void onClick(View v) { addUrl(); } });
-        button(add, "Add file", new View.OnClickListener() { public void onClick(View v) { addFile(); } });
-        button(add, "Website", new View.OnClickListener() { public void onClick(View v) { website(""); } });
         button(add, "YouTube", new View.OnClickListener() {
             public void onClick(View v) { app.startActivity(new Intent(app, BrowseActivity.class)); }
         });
+        button(add, "Web", new View.OnClickListener() { public void onClick(View v) { website(""); } });
+        button(add, "URL", new View.OnClickListener() { public void onClick(View v) { addUrl(); } });
+        button(add, "File", new View.OnClickListener() { public void onClick(View v) { addFile(); } });
         button(add, "Seedr", new View.OnClickListener() { public void onClick(View v) { website("https://www.seedr.cc/"); } });
         for (int i = 0; i < add.getChildCount(); i++) ((Button) add.getChildAt(i)).setTextSize(12);
 
@@ -107,21 +107,31 @@ class CastPanel {
 
     private LinearLayout bar() {
         LinearLayout r = new LinearLayout(app);
-        pad.addView(r, new LinearLayout.LayoutParams(-1, app.dp(48)));
+        pad.addView(r, new LinearLayout.LayoutParams(-1, app.dp(46)));
         return r;
     }
 
     private Button button(LinearLayout r, String label, View.OnClickListener l) {
-        Button b = app.make(r, label, 0xFF3A3B42);
+        Button b = app.make(r, label, Ui.RAISED);
         b.setTextSize(14);
-        b.setOnClickListener(l);
+        if (l != null) b.setOnClickListener(haptic(l));
         return b;
+    }
+
+    private View.OnClickListener haptic(final View.OnClickListener l) {
+        return new View.OnClickListener() {
+            public void onClick(View v) {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                l.onClick(v);
+            }
+        };
     }
 
     /** A saved video: its picture with the name under it. */
     private void tile(LinearLayout row, final String[] item) {
         LinearLayout box = app.column();
-        box.setBackgroundColor(0xFF3A3B42);
+        box.setBackground(Ui.button(app, Ui.RAISED, 16));
+        box.setClipToOutline(true);
         final ImageView picture = new ImageView(app);
         picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
         box.addView(picture, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -136,7 +146,12 @@ class CastPanel {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
         lp.setMargins(app.dp(4), app.dp(4), app.dp(4), app.dp(4));
         row.addView(box, lp);
-        box.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { play(item[0], item[1]); } });
+        box.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                play(item[0], item[1]);
+            }
+        });
         box.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) {
                 new AlertDialog.Builder(app).setTitle("Remove from the list?").setMessage(item[0])

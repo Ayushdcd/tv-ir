@@ -1,6 +1,9 @@
 package com.ayush.tvremote;
 
 import android.app.Activity;
+import android.view.inputmethod.InputMethodManager;
+import android.graphics.drawable.ColorDrawable;
+import android.app.Dialog;
 import android.app.AlertDialog;
 import android.net.wifi.WifiManager;
 import android.app.SearchManager;
@@ -18,7 +21,9 @@ import android.view.inputmethod.EditorInfo;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.ConsumerIrManager;
 import android.os.Bundle;
@@ -27,7 +32,7 @@ import android.view.*;
 import android.widget.*;
 
 public class MainActivity extends Activity {
-    private static final int BG = 0xFF121212, KEY = 0xFF25262B, RED = 0xFFC03534;
+    private static final int KEY = Ui.RAISED, RED = Ui.RED;
     private final Handler handler = new Handler();
     private ConsumerIrManager ir;
     private Runnable repeating;
@@ -37,6 +42,8 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private SamsungWifi tv;
     private Button modeButton;
+    private final Button[] segments = new Button[5];
+    private LinearLayout cluster, voiceBar, media, dock;
     private boolean wifi, busy;
     private volatile long irUntil;
     private volatile Runnable spelling;
@@ -55,6 +62,12 @@ public class MainActivity extends Activity {
         now = new NowBar(this, tv);
         buildUi();
         if (getIntent().getBooleanExtra("player", false)) casting.showPlayer();
+        typeFrom(getIntent());
+    }
+
+    private void typeFrom(Intent i) {
+        String text = i.getStringExtra("type");
+        if (text != null && segments[3] != null) keyboard(text, i.getIntExtra("mode", 2));
     }
 
     /** The casting notification was tapped. */
@@ -62,91 +75,316 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         if (i.getBooleanExtra("player", false)) casting.showPlayer();
+        typeFrom(i);
     }
 
     void buildUi() {
         LinearLayout root = column();
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(8), dp(8), dp(8), dp(8));
+        root.setBackgroundColor(Ui.BG);
+        root.setPadding(dp(10), dp(6), dp(10), dp(8));
         root.setFitsSystemWindows(true);
+
+        // Top bar: power, connection, input, sleep and settings.
+        LinearLayout top = fixed(root, 56);
+        Button power = icon(top, "\u23FB", RED, 48);
+        power.setTextSize(22);
+        power.setContentDescription("Power");
+        power.setOnClickListener(press(0xE0E040BF));
+        modeButton = make(top, "", Ui.CARD);
+        modeButton.setTextSize(13);
+        modeButton.setSingleLine(true);
+        modeButton.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { buzz(v); connectionSheet(); } });
+        status();
+        Button source = icon(top, "Source", Ui.CARD, 62);
+        source.setTextSize(13);
+        source.setOnClickListener(press(0xE0E0807F));
+        Button sleep = icon(top, "Sleep", Ui.CARD, 54);
+        sleep.setTextSize(13);
+        sleep.setOnClickListener(press(0xE0E0C03F));
+        Button gear = icon(top, "\u2699", Ui.CARD, 44);
+        gear.setTextSize(22);
+        gear.setContentDescription("Settings");
+        gear.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { buzz(v); settingsSheet(); } });
+
         now.addTo(root);
 
-        LinearLayout r = row(root, 0.8f);
-        modeButton = make(r, wifi ? "Mode: Wi-Fi" : "Mode: IR", 0xFF1C2333);
-        modeButton.setOnClickListener(new View.OnClickListener() {
+        // The centre card changes with the switcher below it.
+        pad = column();
+        pad.setBackground(Ui.shape(this, Ui.CARD, 28));
+        pad.setPadding(dp(8), dp(8), dp(8), dp(8));
+        LinearLayout.LayoutParams card = new LinearLayout.LayoutParams(-1, 0, 4);
+        card.setMargins(dp(4), dp(4), dp(4), dp(4));
+        root.addView(pad, card);
+
+        LinearLayout switcher = fixed(root, 44);
+        switcher.setBackground(Ui.shape(this, Ui.CARD, 22));
+        String[] names = {"D-pad", "Touch", "123", "Type", "Cast"};
+        for (int i = 0; i < names.length; i++) {
+            final int mode = i;
+            Button b = make(switcher, names[i], 0);
+            b.setTextSize(14);
+            b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { buzz(v); switchTo(mode); } });
+            segments[i] = b;
+        }
+
+        // Volume and channel rockers either side of the four everyday keys.
+        cluster = new LinearLayout(this);
+        root.addView(cluster, new LinearLayout.LayoutParams(-1, 0, 2.6f));
+        rocker(cluster, "VOL", "+", 0xE0E0E01F, "\u2212", 0xE0E0D02F);
+        LinearLayout middle = column();
+        cluster.addView(middle, new LinearLayout.LayoutParams(0, -1, 2.2f));
+        LinearLayout r = row(middle, 1);
+        key(r, "Mute", 0xE0E0F00F, Ui.CARD, false);
+        key(r, "Info", 0xE0E0F807, Ui.CARD, false);
+        r = row(middle, 1);
+        key(r, "Return", 0xE0E01AE5, Ui.CARD, false);
+        key(r, "Home", 0xE0E09E61, Ui.CARD, false);
+        rocker(cluster, "CH", "\u25B2", 0xE0E048B7, "\u25BC", 0xE0E008F7);
+
+        voiceBar = fixed(root, 60);
+        voiceBar(voiceBar);
+
+        media = fixed(root, 50);
+        key(media, "\u25C0\u25C0", 0xE0E0A25D, Ui.CARD, false);
+        key(media, "\u25B6", 0xE0E0E21D, Ui.CARD, false);
+        key(media, "\u275A\u275A", 0xE0E052AD, Ui.CARD, false);
+        key(media, "\u25A0", 0xE0E0629D, Ui.CARD, false);
+        key(media, "\u25B6\u25B6", 0xE0E012ED, Ui.CARD, false);
+
+        dock = fixed(root, 50);
+        tab(dock, "Apps", new View.OnClickListener() { public void onClick(View v) { buzz(v); showApps(); } });
+        custom(dock, 0);
+        custom(dock, 1);
+        tab(dock, "More \u25B4", new View.OnClickListener() { public void onClick(View v) { buzz(v); moreSheet(); } });
+        setContentView(root);
+        switchTo(0);
+
+        if (!wifi && (ir == null || !ir.hasIrEmitter()))
+            Toast.makeText(this, "No IR blaster available on this phone", Toast.LENGTH_LONG).show();
+    }
+
+    private LinearLayout fixed(LinearLayout root, int height) {
+        LinearLayout l = new LinearLayout(this);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(l, new LinearLayout.LayoutParams(-1, dp(height)));
+        return l;
+    }
+
+    /** A button of a set width, in dp. */
+    private Button icon(LinearLayout r, String label, int color, int width) {
+        Button b = make(r, label, color);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(width), dp(48));
+        lp.setMargins(dp(2), dp(4), dp(2), dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private View.OnClickListener press(final int code) {
+        return new View.OnClickListener() {
             public void onClick(View v) {
-                stopRepeat();
-                setWifi(!wifi);
-                if (wifi && tv.host().length() == 0) setup();
+                buzz(v);
+                stopSpelling();
+                routine = null;
+                send(code);
+            }
+        };
+    }
+
+    private void rocker(LinearLayout parent, String name, String up, int upCode, String down, int downCode) {
+        LinearLayout pill = column();
+        pill.setBackground(Ui.shape(this, Ui.CARD, 36));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        parent.addView(pill, lp);
+        key(pill, up, upCode, Ui.RAISED, true);
+        TextView label = new TextView(this);
+        label.setText(name);
+        label.setTextColor(Ui.MUTED);
+        label.setGravity(Gravity.CENTER);
+        pill.addView(label, new LinearLayout.LayoutParams(-1, dp(24)));
+        key(pill, down, downCode, Ui.RAISED, true);
+        for (int i = 0; i < 3; i += 2) {
+            Button b = (Button) pill.getChildAt(i);
+            LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(-1, 0, 1);
+            half.setMargins(dp(4), dp(4), dp(4), dp(4));
+            b.setLayoutParams(half);
+            b.setTextSize(22);
+            b.setContentDescription(name + (i == 0 ? " up" : " down"));
+        }
+    }
+
+    private void voiceBar(LinearLayout bar) {
+        final WaveView wave = new WaveView(this);
+        LinearLayout speak = new LinearLayout(this);
+        speak.setGravity(Gravity.CENTER);
+        speak.setBackground(Ui.button(this, Ui.ACCENT, 28));
+        speak.setClickable(true);
+        speak.addView(wave, new LinearLayout.LayoutParams(dp(34), dp(24)));
+        TextView words = new TextView(this);
+        words.setText("Speak");
+        words.setTextColor(Ui.TEXT);
+        words.setTextSize(19);
+        words.setPadding(dp(12), 0, 0, 0);
+        speak.addView(words);
+        speak.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz(v);
+                wave.pulse();
+                listen(prefs.getString("lang", "en-IN"));
             }
         });
-        tab(r, "Set up TV", new View.OnClickListener() { public void onClick(View v) { setup(); } });
-        tab(r, "Routines", new View.OnClickListener() { public void onClick(View v) { editRoutines(); } });
-        r = row(root, 1);
-        key(r, "POWER", 0xE0E040BF, RED, false);
-        key(r, "Source", 0xE0E0807F, KEY, false);
-        key(r, "Sleep", 0xE0E0C03F, KEY, false);
-
-        pad = column();
-        root.addView(pad, new LinearLayout.LayoutParams(-1, 0, 3.6f));
-        showArrows();
-
-        r = row(root, 0.8f);
-        tab(r, "D-pad", new View.OnClickListener() { public void onClick(View v) { showArrows(); } });
-        tab(r, "123", new View.OnClickListener() { public void onClick(View v) { showNumbers(); } });
-        tab(r, "Keyboard", new View.OnClickListener() { public void onClick(View v) { keyboard("", 1); } });
-        tab(r, "Touchpad", new View.OnClickListener() { public void onClick(View v) { showTouchpad(); } });
-        tab(r, "Cast", new View.OnClickListener() { public void onClick(View v) { stopRepeat(); casting.show(pad); } });
-        for (int i = 0; i < r.getChildCount(); i++) ((Button) r.getChildAt(i)).setTextSize(14);
-        r = row(root, 1.2f);
-        Button mic = make(r, "\uD83C\uDFA4 Speak", 0xFF2E5AAC);
-        mic.setTextSize(22);
-        ((LinearLayout.LayoutParams) mic.getLayoutParams()).weight = 2.4f;
-        mic.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { listen(prefs.getString("lang", "en-IN")); }
-        });
-        final Button lang = make(r, prefs.getString("lang", "en-IN").equals("ml-IN") ? "\u0D2E\u0D32" : "EN", 0xFF1C2333);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        bar.addView(speak, lp);
+        final Button lang = icon(bar, prefs.getString("lang", "en-IN").equals("ml-IN") ? "\u0D2E\u0D32" : "EN", Ui.CARD, 56);
+        lang.setTextColor(Ui.CYAN);
         lang.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
+                buzz(v);
                 boolean ml = !prefs.getString("lang", "en-IN").equals("ml-IN");
                 prefs.edit().putString("lang", ml ? "ml-IN" : "en-IN").apply();
                 lang.setText(ml ? "\u0D2E\u0D32" : "EN");
             }
         });
-        tab(r, "Play setup", new View.OnClickListener() { public void onClick(View v) { playSetup(); } });
+    }
 
-        r = row(root, 1);
-        key(r, "VOL +", 0xE0E0E01F, KEY, true);
-        key(r, "Mute", 0xE0E0F00F, KEY, false);
-        key(r, "CH \u25B2", 0xE0E048B7, KEY, true);
-        r = row(root, 1);
-        key(r, "VOL \u2212", 0xE0E0D02F, KEY, true);
-        key(r, "Info", 0xE0E0F807, KEY, false);
-        key(r, "CH \u25BC", 0xE0E008F7, KEY, true);
-        r = row(root, 1);
-        key(r, "Return", 0xE0E01AE5, KEY, false);
-        key(r, "Home", 0xE0E09E61, KEY, false);
-        key(r, "Menu", 0xE0E058A7, KEY, false);
-        key(r, "Exit", 0xE0E0B44B, KEY, false);
-        r = row(root, 1);
-        key(r, "\u25C0\u25C0", 0xE0E0A25D, KEY, false);
-        key(r, "\u25B6", 0xE0E0E21D, KEY, false);
-        key(r, "\u275A\u275A", 0xE0E052AD, KEY, false);
-        key(r, "\u25A0", 0xE0E0629D, KEY, false);
-        key(r, "\u25B6\u25B6", 0xE0E012ED, KEY, false);
-        r = row(root, 0.8f);
-        tab(r, "Apps", new View.OnClickListener() { public void onClick(View v) { showApps(); } });
-        custom(r, 0);
-        custom(r, 1);
-        r = row(root, 0.7f);
-        key(r, "", 0xE0E036C9, 0xFFB23B3B, false);
-        key(r, "", 0xE0E028D7, 0xFF3D8F50, false);
-        key(r, "", 0xE0E0A857, 0xFFC49A36, false);
-        key(r, "", 0xE0E06897, 0xFF426FC4, false);
-        setContentView(root);
+    /** Shows one of the five centre cards: D-pad, touchpad, numbers, typing or casting. */
+    private void switchTo(int mode) {
+        stopRepeat();
+        hideKeyboard();
+        for (int i = 0; i < segments.length; i++) {
+            segments[i].setBackground(Ui.button(this, i == mode ? Ui.ACCENT : 0, 18));
+            segments[i].setTextColor(i == mode ? Ui.TEXT : Ui.MUTED);
+        }
+        // Typing needs the room above the phone's keyboard, and the cast list needs some too.
+        cluster.setVisibility(mode == 3 ? View.GONE : View.VISIBLE);
+        media.setVisibility(mode == 3 ? View.GONE : View.VISIBLE);
+        voiceBar.setVisibility(mode >= 3 ? View.GONE : View.VISIBLE);
+        dock.setVisibility(mode >= 3 ? View.GONE : View.VISIBLE);
+        if (mode == 0) showArrows();
+        else if (mode == 1) showTouchpad();
+        else if (mode == 2) showNumbers();
+        else if (mode == 3) typingCard("", 1);
+        else casting.show(pad);
+        pad.setAlpha(0);
+        pad.animate().alpha(1).setDuration(160);
+    }
 
-        if (!wifi && (ir == null || !ir.hasIrEmitter()))
-            Toast.makeText(this, "No IR blaster available on this phone", Toast.LENGTH_LONG).show();
+    private void hideKeyboard() {
+        View focus = getCurrentFocus();
+        if (focus == null) return;
+        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(), 0);
+        focus.clearFocus();
+    }
+
+    /** A panel that slides up from the bottom. */
+    private Dialog sheet(String heading, LinearLayout content) {
+        final Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = column();
+        box.setBackground(Ui.shape(this, Ui.BG, 24));
+        box.setPadding(dp(12), dp(12), dp(12), dp(20));
+        TextView title = new TextView(this);
+        title.setText(heading);
+        title.setTextColor(Ui.MUTED);
+        title.setPadding(dp(8), 0, 0, dp(8));
+        box.addView(title);
+        box.addView(content);
+        d.setContentView(box);
+        d.getWindow().setBackgroundDrawable(new ColorDrawable(0));
+        d.getWindow().setGravity(Gravity.BOTTOM);
+        d.show();
+        d.getWindow().setLayout(-1, -2);
+        return d;
+    }
+
+    private void sheetRow(LinearLayout into, String label, final Runnable action, final Dialog[] owner) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Ui.TEXT);
+        b.setBackground(Ui.button(this, Ui.CARD, 16));
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz(v);
+                owner[0].dismiss();
+                action.run();
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
+        lp.setMargins(0, dp(4), 0, dp(4));
+        into.addView(b, lp);
+    }
+
+    private void toggleMode() {
+        stopRepeat();
+        setWifi(!wifi);
+        if (wifi && tv.host().length() == 0) setup();
+    }
+
+    private void connectionSheet() {
+        LinearLayout content = column();
+        final Dialog[] d = new Dialog[1];
+        sheetRow(content, wifi ? "Switch to IR" : "Switch to Wi-Fi", new Runnable() { public void run() { toggleMode(); } }, d);
+        sheetRow(content, "Retry connection", new Runnable() { public void run() { retry(); } }, d);
+        sheetRow(content, "Set up TV", new Runnable() { public void run() { setup(); } }, d);
+        d[0] = sheet("Connection", content);
+    }
+
+    private void settingsSheet() {
+        LinearLayout content = column();
+        final Dialog[] d = new Dialog[1];
+        sheetRow(content, "Set up TV", new Runnable() { public void run() { setup(); } }, d);
+        sheetRow(content, "Play setup (YouTube key)", new Runnable() { public void run() { playSetup(); } }, d);
+        sheetRow(content, "Routines", new Runnable() { public void run() { editRoutines(); } }, d);
+        sheetRow(content, wifi ? "Switch to IR" : "Switch to Wi-Fi", new Runnable() { public void run() { toggleMode(); } }, d);
+        d[0] = sheet("Settings", content);
+    }
+
+    /** Menu, Exit and the colour keys. Stays open, as these are often pressed in turn. */
+    private void moreSheet() {
+        LinearLayout content = column();
+        LinearLayout r = fixed(content, 56);
+        key(r, "Menu", 0xE0E058A7, Ui.CARD, false);
+        key(r, "Exit", 0xE0E0B44B, Ui.CARD, false);
+        r = fixed(content, 52);
+        String[] names = {"Red", "Green", "Yellow", "Blue"};
+        int[] codes = {0xE0E036C9, 0xE0E028D7, 0xE0E0A857, 0xE0E06897};
+        int[] colours = {0xFFB23B3B, 0xFF3D8F50, 0xFFC49A36, 0xFF426FC4};
+        for (int i = 0; i < 4; i++) {
+            key(r, "", codes[i], colours[i], false);
+            r.getChildAt(i).setContentDescription(names[i]);
+        }
+        sheet("More keys", content);
+    }
+
+    private void retry() {
+        if (!wifi || tv.host().length() == 0) { setup(); return; }
+        say("Connecting");
+        net.execute(new Runnable() {
+            public void run() {
+                try {
+                    tv.relocate();
+                    tv.connect(3000, 30000);
+                    irUntil = 0;
+                    say("Connected");
+                } catch (Exception e) { say("Could not connect: " + e.getMessage()); }
+                status();
+            }
+        });
+    }
+
+    /** The connection pill at the top. */
+    private void status() {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                if (modeButton == null) return;
+                boolean ready = wifi && tv.isOpen();
+                modeButton.setText(!wifi ? "\u25CF  IR" : tv.host().length() == 0 ? "\u25CB  Set up TV"
+                        : ready ? "\u25CF  TV is ready" : "\u25CB  Tap to retry");
+                modeButton.setTextColor(!wifi || ready ? Ui.CYAN : Ui.MUTED);
+            }
+        });
     }
 
     private void showApps() {
@@ -240,14 +478,14 @@ public class MainActivity extends Activity {
     private void showArrows() {
         stopRepeat();
         pad.removeAllViews();
-        LinearLayout r = row(pad, 1);
-        gap(r); key(r, "\u25B2", 0xE0E006F9, KEY, true); gap(r);
-        r = row(pad, 1);
-        key(r, "\u25C0", 0xE0E0A659, KEY, true);
-        key(r, "OK", 0xE0E016E9, 0xFF3A4A6B, false);
-        key(r, "\u25B6", 0xE0E046B9, KEY, true);
-        r = row(pad, 1);
-        gap(r); key(r, "\u25BC", 0xE0E08679, KEY, true); gap(r);
+        final int[] codes = {0, 0xE0E006F9, 0xE0E08679, 0xE0E0A659, 0xE0E046B9, 0xE0E016E9};
+        pad.addView(new DpadView(this, new DpadView.Listener() {
+            public void press(int zone) {
+                stopSpelling();
+                routine = null;
+                send(codes[zone]);
+            }
+        }), new LinearLayout.LayoutParams(-1, -1));
     }
 
     private void showNumbers() {
@@ -278,15 +516,23 @@ public class MainActivity extends Activity {
             }
             public void move(final int dx, final int dy) { pointer(dx, dy, false); }
             public void click() { buzz(pad); pointer(0, 0, true); }
-        });
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(KEY);
-        bg.setCornerRadius(dp(24));
-        area.setBackground(bg);
-        pad.addView(area, new LinearLayout.LayoutParams(-1, 0, 4));
+        }) {
+            /** A faint grid of dots, so the pad reads as a surface. */
+            @Override
+            protected void onDraw(Canvas c) {
+                Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+                dot.setColor(Ui.BORDER);
+                float step = dp(22);
+                for (float x = step / 2; x < getWidth(); x += step)
+                    for (float y = step / 2; y < getHeight(); y += step) c.drawCircle(x, y, dp(1.5f), dot);
+            }
+        };
+        // Edge to edge inside the card, with the dot grid the view draws itself.
+        pad.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
         final CheckBox mouse = new CheckBox(this);
         mouse.setText("Browser pointer (Wi-Fi). Two-finger tap goes back.");
-        mouse.setTextColor(Color.WHITE);
+        mouse.setTextColor(Ui.MUTED);
+        mouse.setTextSize(12);
         mouse.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton b, boolean on) { area.pointer = on; }
         });
@@ -312,11 +558,13 @@ public class MainActivity extends Activity {
         badge(false);
     }
 
-    /** Shows on the mode button when key presses are going over IR instead of Wi-Fi. */
     private void badge(final boolean fallback) {
+        if (!fallback) { status(); return; }
         runOnUiThread(new Runnable() {
             public void run() {
-                if (modeButton != null) modeButton.setText(!wifi ? "Mode: IR" : fallback ? "Wi-Fi (IR Fallback)" : "Mode: Wi-Fi");
+                if (modeButton == null || !wifi) return;
+                modeButton.setText("Wi-Fi (IR Fallback)");
+                modeButton.setTextColor(0xFFFFB020);
             }
         });
     }
@@ -566,33 +814,82 @@ public class MainActivity extends Activity {
     }
 
     private void keyboard(String text, int mode) {
+        if (segments[3] == null) {
+            startActivity(new Intent(this, MainActivity.class).putExtra("type", text).putExtra("mode", mode));
+            finish();
+            return;
+        }
+        switchTo(3);
+        typingCard(text, mode);
+    }
+
+    /** A chip in a set where one is chosen. */
+    private Button[] chips(LinearLayout parent, String[] names) {
+        LinearLayout r = fixed(parent, 44);
+        Button[] out = new Button[names.length];
+        for (int i = 0; i < names.length; i++) {
+            out[i] = make(r, names[i], Ui.RAISED);
+            out[i].setTextSize(13);
+        }
+        return out;
+    }
+
+    private void choose(Button[] chips, int chosen) {
+        for (int i = 0; i < chips.length; i++)
+            chips[i].setBackground(Ui.button(this, i == chosen ? Ui.ACCENT : Ui.RAISED, 18));
+    }
+
+    private void typingCard(String text, int mode) {
         stopRepeat();
         stopSpelling();
-        if (wifi && tv.host().length() == 0) { say("Tap Set up TV first."); return; }
+        pad.removeAllViews();
+        ScrollView scroll = new ScrollView(this);
         LinearLayout form = column();
-        form.setPadding(dp(20), dp(8), dp(20), 0);
-        TextView help = new TextView(this);
-        help.setText("Finding a video works from any screen. The other two need that keyboard already open on the TV.");
-        form.addView(help);
+        scroll.addView(form);
+        pad.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+
         final EditText box = new EditText(this);
-        box.setHint("Letters and spaces");
+        box.setHint("Type on TV");
         box.setSingleLine(true);
+        box.setTextColor(Ui.TEXT);
+        box.setHintTextColor(Ui.MUTED);
         box.setText(text);
-        form.addView(box);
-        final RadioGroup target = new RadioGroup(this);
-        String[] labels = {"Find a YouTube video", "Browser / TV keyboard", "YouTube keyboard (arrows)"};
-        for (int i = 0; i < labels.length; i++) {
-            RadioButton b = new RadioButton(this);
-            b.setText(labels[i]);
-            b.setId(i + 1);
-            target.addView(b);
+        box.setBackground(Ui.shape(this, Ui.BG, 16));
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+        box.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        form.addView(box, new LinearLayout.LayoutParams(-1, -2));
+
+        // The actions sit right under the box, so they stay above the phone's keyboard.
+        LinearLayout actions = fixed(form, 52);
+        final Button type = make(actions, "Type only", Ui.RAISED);
+        final Button search = make(actions, "Search", Ui.ACCENT);
+
+        final int[] target = {mode};
+        final Button[] targets = chips(form, new String[]{"YouTube Search", "TV Keyboard", "Arrow Typing"});
+        choose(targets, mode - 1);
+        final TextView help = new TextView(this);
+        help.setTextColor(Ui.MUTED);
+        help.setTextSize(12);
+        help.setPadding(dp(4), dp(4), dp(4), dp(4));
+        help.setText("YouTube Search works from any screen. The other two need that keyboard open on the TV.");
+        final int[] delays = {180, 250, 450};
+        final Button[] speeds = chips(form, new String[]{"Fast", "Normal", "Slow"});
+        choose(speeds, prefs.getInt("delay", 250) == 180 ? 0 : prefs.getInt("delay", 250) == 450 ? 2 : 1);
+        form.addView(help);
+        for (int i = 0; i < 3; i++) {
+            final int n = i;
+            targets[i].setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { buzz(v); target[0] = n + 1; choose(targets, n); }
+            });
+            speeds[i].setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { buzz(v); prefs.edit().putInt("delay", delays[n]).apply(); choose(speeds, n); }
+            });
         }
-        target.check(mode);
-        form.addView(target);
+
         // With the TV's own keyboard open, text appears on the TV while it is typed here.
         final Runnable live = new Runnable() {
             public void run() {
-                if (target.getCheckedRadioButtonId() == 2 && tv.host().length() > 0) typeOnTv(box.getText().toString(), false);
+                if (box.isShown() && target[0] == 2 && tv.host().length() > 0) typeOnTv(box.getText().toString(), false);
             }
         };
         box.addTextChangedListener(new TextWatcher() {
@@ -603,47 +900,24 @@ public class MainActivity extends Activity {
                 handler.postDelayed(live, 300);
             }
         });
-        box.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        final int[] delays = {180, 250, 450};
-        String[] names = {"Fast", "Normal", "Slow"};
-        final RadioGroup speed = new RadioGroup(this);
-        speed.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < delays.length; i++) {
-            RadioButton b = new RadioButton(this);
-            b.setText(names[i]);
-            b.setId(delays[i]);
-            speed.addView(b);
-        }
-        speed.check(prefs.getInt("delay", 250));
-        speed.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
-            public void onCheckedChanged(RadioGroup g, int id) { prefs.edit().putInt("delay", id).apply(); }
-        });
-        form.addView(speed);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Type on TV").setView(scroll)
-            .setPositiveButton("Search", new DialogInterface.OnClickListener() {
-                public void onClick(DialogInterface d, int w) { submit(box.getText().toString(), target.getCheckedRadioButtonId(), true); }
-            })
-            .setNeutralButton("Type only", new DialogInterface.OnClickListener() {
-                public void onClick(DialogInterface d, int w) { submit(box.getText().toString(), target.getCheckedRadioButtonId(), false); }
-            })
-            .setNegativeButton("Cancel", null).create();
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        final View.OnClickListener send = new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz(v);
+                if (wifi && tv.host().length() == 0) { say("Tap Set up TV first."); return; }
+                handler.removeCallbacks(live);
+                submit(box.getText().toString(), target[0], v != type);
+            }
+        };
+        type.setOnClickListener(send);
+        search.setOnClickListener(send);
         box.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             public boolean onEditorAction(TextView v, int action, KeyEvent event) {
                 if (action != EditorInfo.IME_ACTION_DONE) return false;
-                handler.removeCallbacks(live);
-                submit(box.getText().toString(), target.getCheckedRadioButtonId(), true);
-                dialog.dismiss();
+                send.onClick(search);
+                hideKeyboard();
                 return true;
             }
         });
-        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            public void onDismiss(DialogInterface d) { handler.removeCallbacks(live); }
-        });
-        box.requestFocus();
-        dialog.show();
     }
 
     private void submit(String text, int mode, boolean search) {
@@ -779,6 +1053,7 @@ public class MainActivity extends Activity {
                     tv.setHost(ip);
                     tv.pair();
                     say("Connected");
+                    status();
                 } catch (Exception e) {
                     say("Could not connect: " + e.getMessage());
                 } finally { done(); }
@@ -926,11 +1201,12 @@ public class MainActivity extends Activity {
             net.execute(new Runnable() {
                 public void run() {
                     // Only with a saved permission, so that nothing pops up on the TV unasked.
-                    if (tv.host().length() == 0 || !tv.paired()) return;
-                    if (tv.isOpen()) { tv.ping(); return; }
+                    if (tv.host().length() == 0 || !tv.paired()) { status(); return; }
+                    if (tv.isOpen()) { tv.ping(); status(); return; }
                     try { tv.connect(1500, 5000); badge(false); irUntil = 0; }
                     catch (Exception e) {
                         if (tv.relocate()) try { tv.connect(1500, 5000); } catch (Exception ignored) {}
+                        status();
                     }
                 }
             });
@@ -985,23 +1261,20 @@ public class MainActivity extends Activity {
     }
 
     private void tab(LinearLayout r, String label, View.OnClickListener l) {
-        make(r, label, 0xFF1C2333).setOnClickListener(l);
+        make(r, label, Ui.RAISED).setOnClickListener(l);
     }
 
     Button make(LinearLayout r, String label, int color) {
         Button btn = new Button(this);
         btn.setText(label);
         btn.setAllCaps(false);
-        btn.setTextColor(Color.WHITE);
-        btn.setTextSize(17);
+        btn.setTextColor(Ui.TEXT);
+        btn.setTextSize(16);
         btn.setPadding(0, 0, 0, 0);
         btn.setMinHeight(0);
         btn.setMinimumHeight(0);
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(dp(18));
-        d.setStroke(dp(1), 0xFF44464F);
-        btn.setBackground(d);
+        btn.setBackground(Ui.button(this, color, 18));
+        btn.setStateListAnimator(null);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
         lp.setMargins(dp(4), dp(4), dp(4), dp(4));
         r.addView(btn, lp);
@@ -1022,5 +1295,5 @@ public class MainActivity extends Activity {
         return l;
     }
 
-    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }

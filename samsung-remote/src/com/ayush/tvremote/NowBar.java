@@ -67,6 +67,7 @@ class NowBar {
 
         toggle.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                 final boolean pause = shown.playing;
                 shown.playing = !pause;
                 toggle.setText(pause ? "\u25B6" : "\u275A\u275A");
@@ -75,6 +76,7 @@ class NowBar {
         });
         stop.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                 bar.setVisibility(View.GONE);
                 command(new Action() { public void run(Playback.Player p) throws Exception { p.stop(); } });
             }

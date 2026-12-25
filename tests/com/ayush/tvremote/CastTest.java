@@ -78,6 +78,8 @@ public class CastTest {
         PageVideo.describe("<title>x</title><meta content='A &amp; B' property='og:title'><meta property=\"og:image\" content=\"/i.jpg\">",
                 "https://e.example/p/q", about);
         check("A & B".equals(about.get("title")) && "https://e.example/i.jpg".equals(about.get("image")), "about " + about);
+        check(Zones.at(0, 0, 100) == Zones.OK && Zones.at(0, -70, 100) == Zones.UP && Zones.at(0, 70, 100) == Zones.DOWN
+                && Zones.at(-70, 5, 100) == Zones.LEFT && Zones.at(70, -5, 100) == Zones.RIGHT && Zones.at(90, 90, 100) == Zones.NONE, "zones");
         System.out.println("casting ok");
         System.exit(0);
     }
