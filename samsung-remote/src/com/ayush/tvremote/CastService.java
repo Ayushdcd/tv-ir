@@ -28,15 +28,13 @@ public class CastService extends Service {
     private WifiManager.WifiLock wifi;
     private PowerManager.WakeLock wake;
     private MediaSession media;
-    private boolean playing, seen, alive = true;
+    private boolean playing, seen, alive = true, reading;
     private int position, duration, stopped;
 
-    private interface Action { void run(String tv) throws Exception; }
+    private interface Action { void run(Playback.Player player) throws Exception; }
 
     @Override
     public IBinder onBind(Intent i) { return null; }
-
-    private String tv() { return getSharedPreferences("tv", MODE_PRIVATE).getString("ip", ""); }
 
     @Override
     public void onCreate() {
@@ -75,35 +73,59 @@ public class CastService extends Service {
             wake = ((PowerManager) getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tvremote:cast");
             wake.setReferenceCounted(false);
         }
-        wifi.acquire();
-        wake.acquire(6 * 60 * 60 * 1000L);
+        keepAwake();
         return START_NOT_STICKY;
     }
 
-    /** Asks the TV where it is every two seconds, to keep the controls right. */
+    /** The phone only has to stay awake while it is the one sending the video. */
+    private void keepAwake() {
+        if (wifi == null) return;
+        if (CastPanel.downloading || Playback.current instanceof Playback.Cast) {
+            wifi.acquire();
+            wake.acquire(6 * 60 * 60 * 1000L);
+        } else {
+            if (wifi.isHeld()) wifi.release();
+            if (wake.isHeld()) wake.release();
+        }
+    }
+
+    /** Asks where the video is every two seconds, to keep the controls right. */
     private final Runnable poll = new Runnable() {
         public void run() {
             if (!alive) return;
-            command(new Action() {
-                public void run(String tv) throws Exception {
-                    final String state = Dlna.state(tv);
-                    final int[] at = Dlna.position(tv);
-                    ui.post(new Runnable() { public void run() { update(state, at); } });
+            ui.postDelayed(this, 2000);
+            if (reading) return;
+            reading = true;
+            final Playback.Player player = Playback.current;
+            net.execute(new Runnable() {
+                public void run() {
+                    Playback.State found = null;
+                    try { if (player != null) found = player.read(); } catch (Exception ignored) {}
+                    final Playback.State state = found;
+                    ui.post(new Runnable() {
+                        public void run() {
+                            reading = false;
+                            update(state);
+                        }
+                    });
                 }
             });
-            ui.postDelayed(this, 2000);
         }
     };
 
-    private void update(String state, int[] at) {
+    private void update(Playback.State state) {
         if (!alive) return;
-        boolean now = state.equals("PLAYING") || state.equals("TRANSITIONING");
-        if (now || state.startsWith("PAUSED")) { seen = true; stopped = 0; }
-        else if (seen && ++stopped >= 15 && !CastPanel.downloading) { finish(); return; }
-        position = at[0];
-        boolean redraw = now != playing || at[1] != duration;
-        playing = now;
-        duration = at[1];
+        keepAwake();
+        if (state != null && state.active) { seen = true; stopped = 0; }
+        else {
+            // Gone for half a minute: the video has ended or was closed on the TV.
+            if (seen && ++stopped >= 15 && !CastPanel.downloading) finish();
+            return;
+        }
+        position = state.position;
+        boolean redraw = state.playing != playing || state.duration != duration;
+        playing = state.playing;
+        duration = state.duration;
         publish();
         if (redraw) ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, notification());
     }
@@ -124,21 +146,21 @@ public class CastService extends Service {
     }
 
     private void command(final Action action) {
-        if (net.isShutdown()) return;
-        final String tv = tv();
+        final Playback.Player player = Playback.current;
+        if (net.isShutdown() || player == null) return;
         net.execute(new Runnable() {
             public void run() {
-                // A missed update or press is put right by the next one.
-                try { action.run(tv); } catch (Exception ignored) {}
+                // A missed press is put right by the next update.
+                try { action.run(player); } catch (Exception ignored) {}
             }
         });
     }
 
-    private void resume() { command(new Action() { public void run(String tv) throws Exception { Dlna.resume(tv); } }); }
+    private void resume() { command(new Action() { public void run(Playback.Player p) throws Exception { p.play(); } }); }
 
-    private void pause() { command(new Action() { public void run(String tv) throws Exception { Dlna.pause(tv); } }); }
+    private void pause() { command(new Action() { public void run(Playback.Player p) throws Exception { p.pause(); } }); }
 
-    private void seek(final int to) { command(new Action() { public void run(String tv) throws Exception { Dlna.seek(tv, to); } }); }
+    private void seek(final int to) { command(new Action() { public void run(Playback.Player p) throws Exception { p.seek(to); } }); }
 
     private void jump(int by) {
         int to = Math.max(0, position + by);
@@ -147,12 +169,14 @@ public class CastService extends Service {
         seek(to);
     }
 
-    /** Stops the video on the TV, then stops sharing. */
+    /** Stops the video on the TV, then removes the notification. */
     private void halt() {
-        command(new Action() {
-            public void run(String tv) throws Exception {
-                try { Dlna.stop(tv); }
-                finally { ui.post(new Runnable() { public void run() { finish(); } }); }
+        final Playback.Player player = Playback.current;
+        if (player == null || net.isShutdown()) { finish(); return; }
+        net.execute(new Runnable() {
+            public void run() {
+                try { player.stop(); } catch (Exception ignored) {}
+                ui.post(new Runnable() { public void run() { finish(); } });
             }
         });
     }
@@ -171,7 +195,7 @@ public class CastService extends Service {
         Notification.Builder b = new Notification.Builder(this)
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle("Playing on TV")
-                .setContentText("Keep the phone on this Wi-Fi.")
+                .setContentText(Playback.current instanceof YouTubeRemote ? "YouTube" : "Keep the phone on this Wi-Fi.")
                 .setOngoing(true)
                 .setContentIntent(PendingIntent.getActivity(this, 0,
                         new Intent(this, MainActivity.class).putExtra("player", true), 0x04000000))

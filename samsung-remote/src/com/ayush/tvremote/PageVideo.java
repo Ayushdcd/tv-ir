@@ -15,8 +15,13 @@ class PageVideo {
 
     /** Fills headers with what the site expects when a video found on its page is asked for. */
     static List<String> find(String address, Map<String, String> headers) throws IOException {
+        return find(address, headers, new HashMap<String, String>());
+    }
+
+    /** Also puts the page's "title" and "image" into about, where the page gives them. */
+    static List<String> find(String address, Map<String, String> headers, Map<String, String> about) throws IOException {
         List<String> found = new ArrayList<String>();
-        read(address, found, headers, 1);
+        read(address, found, headers, about, 1);
         sort(found);
         return found;
     }
@@ -37,7 +42,8 @@ class PageVideo {
         return path.matches(".*(_fb\\.mp4|\\.t\\.mp4|\\.t\\.av1\\.mp4|preview|thumb|trailer|teaser).*") ? height - 10000 : height;
     }
 
-    private static void read(String address, List<String> found, Map<String, String> headers, int depth) throws IOException {
+    private static void read(String address, List<String> found, Map<String, String> headers, Map<String, String> about, int depth)
+            throws IOException {
         HttpURLConnection c = CastServer.connect(address, null, headers);
         try {
             if (c.getResponseCode() / 100 != 2) throw new IOException("The link replied " + c.getResponseCode() + ". It may have expired.");
@@ -63,11 +69,13 @@ class PageVideo {
                 headers.put("Cookie-Host", c.getURL().getHost());
             }
             for (String v : extract(html, base)) if (!found.contains(v)) found.add(v);
+            // Only the outer page describes itself, not the frames inside it.
+            if (depth > 0) describe(html, base, about);
             // Players are often inside a frame.
             if (found.isEmpty() && depth > 0) {
                 Matcher m = Pattern.compile("(?is)<iframe[^>]+?\\ssrc\\s*=\\s*[\"']([^\"']+)[\"']").matcher(html);
                 for (int i = 0; i < 3 && m.find(); i++) {
-                    try { read(new URL(new URL(base), m.group(1).replace("&amp;", "&")).toString(), found, headers, depth - 1); }
+                    try { read(new URL(new URL(base), m.group(1).replace("&amp;", "&")).toString(), found, headers, about, depth - 1); }
                     catch (IOException ignored) {}
                 }
             }
@@ -129,6 +137,29 @@ class PageVideo {
             if (out.size() > limit) throw new IOException("The file is too large.");
         }
         return out.toByteArray();
+    }
+
+    static void describe(String html, String base, Map<String, String> about) {
+        String title = meta(html, "og:title");
+        if (title.length() == 0) {
+            Matcher m = Pattern.compile("(?is)<title[^>]*>(.*?)</title>").matcher(html);
+            if (m.find()) title = m.group(1);
+        }
+        title = title.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replaceAll("\\s+", " ").trim();
+        if (title.length() > 0) about.put("title", title);
+        String image = meta(html, "og:image");
+        if (image.length() > 0) try { about.put("image", new URL(new URL(base), image.replace("&amp;", "&")).toString()); }
+        catch (MalformedURLException ignored) {}
+    }
+
+    private static String meta(String html, String property) {
+        Matcher tag = Pattern.compile("(?is)<meta\\s[^>]*>").matcher(html);
+        while (tag.find()) {
+            if (!Pattern.compile("(?i)(property|name)\\s*=\\s*[\"']" + property + "[\"']").matcher(tag.group()).find()) continue;
+            Matcher content = Pattern.compile("(?is)content\\s*=\\s*([\"'])(.*?)\\1").matcher(tag.group());
+            if (content.find()) return content.group(2);
+        }
+        return "";
     }
 
     /** Video addresses named anywhere in a page. */

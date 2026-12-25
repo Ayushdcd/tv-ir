@@ -74,6 +74,10 @@ public class CastTest {
                 "https://e.example/360P_1_fb.mp4", "https://e.example/240p.mp4", "https://e.example/1080/master.m3u8"));
         PageVideo.sort(order);
         check(order.get(0).contains("1080") && order.get(2).contains("_fb"), "order " + order);
+        java.util.Map<String, String> about = new java.util.HashMap<String, String>();
+        PageVideo.describe("<title>x</title><meta content='A &amp; B' property='og:title'><meta property=\"og:image\" content=\"/i.jpg\">",
+                "https://e.example/p/q", about);
+        check("A & B".equals(about.get("title")) && "https://e.example/i.jpg".equals(about.get("image")), "about " + about);
         System.out.println("casting ok");
         System.exit(0);
     }

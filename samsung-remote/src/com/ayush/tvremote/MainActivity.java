@@ -7,7 +7,6 @@ import android.app.SearchManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.speech.RecognizerIntent;
-import android.text.Html;
 import android.net.Uri;
 import java.util.ArrayList;
 import android.content.DialogInterface;
@@ -43,6 +42,7 @@ public class MainActivity extends Activity {
     private volatile Runnable spelling;
     private Runnable routine;
     private CastPanel casting;
+    private NowBar now;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -52,6 +52,7 @@ public class MainActivity extends Activity {
         tv = new SamsungWifi(prefs);
         wifi = prefs.getBoolean("wifi", false);
         casting = new CastPanel(this, prefs, tv);
+        now = new NowBar(this, tv);
         buildUi();
         if (getIntent().getBooleanExtra("player", false)) casting.showPlayer();
     }
@@ -68,6 +69,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(BG);
         root.setPadding(dp(8), dp(8), dp(8), dp(8));
         root.setFitsSystemWindows(true);
+        now.addTo(root);
 
         LinearLayout r = row(root, 0.8f);
         modeButton = make(r, wifi ? "Mode: Wi-Fi" : "Mode: IR", 0xFF1C2333);
@@ -335,7 +337,9 @@ public class MainActivity extends Activity {
         return super.onKeyUp(keyCode, event);
     }
 
-    private void say(final String s) {
+    void openPlayer() { casting.showPlayer(); }
+
+    void say(final String s) {
         runOnUiThread(new Runnable() {
             public void run() { Toast.makeText(MainActivity.this, s, Toast.LENGTH_LONG).show(); }
         });
@@ -501,6 +505,8 @@ public class MainActivity extends Activity {
             } catch (ActivityNotFoundException e) { say("Add a key in Play setup, and the TV in Set up TV."); }
             return;
         }
+        // Browsing results, with pictures, happens on its own screen.
+        if (!playFirst) { startActivity(new Intent(this, BrowseActivity.class).putExtra("query", query)); return; }
         say("Searching YouTube");
         video.execute(new Runnable() {
             public void run() {
@@ -509,17 +515,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         public void run() {
                             if (isFinishing()) return;
-                            if (playFirst) { cast(found.get(0)[0]); return; }
-                            String[] names = new String[found.size()];
-                            for (int i = 0; i < names.length; i++) {
-                                String[] v = found.get(i);
-                                names[i] = Html.fromHtml(v[1]) + "\n" + Html.fromHtml(v[2]) + "  " + v[3];
-                            }
-                            new AlertDialog.Builder(MainActivity.this).setTitle("Play on TV")
-                                .setItems(names, new DialogInterface.OnClickListener() {
-                                    public void onClick(DialogInterface d, int i) { cast(found.get(i)[0]); }
-                                })
-                                .setNegativeButton("Cancel", null).show();
+                            cast(found.get(0)[0]);
                         }
                     });
                 } catch (Exception e) { say(e.getMessage()); }
@@ -537,6 +533,15 @@ public class MainActivity extends Activity {
                             try { tv.openApp(SamsungWifi.YOUTUBE); } catch (Exception e) { say(e.getMessage()); }
                         }
                     });
+                    // Follow the video, for the seek bar and the notification.
+                    YouTubeRemote remote = null;
+                    try { remote = YouTubeRemote.open(tv.host()); } catch (Exception ignored) {}
+                    if (remote != null) {
+                        Playback.current = remote;
+                        runOnUiThread(new Runnable() {
+                            public void run() { startService(new Intent(MainActivity.this, CastService.class)); }
+                        });
+                    }
                 } catch (Exception e) { say("Could not play: " + e.getMessage()); }
             }
         });
@@ -938,10 +943,11 @@ public class MainActivity extends Activity {
         super.onResume();
         handler.removeCallbacks(keep);
         if (wifi) handler.post(keep);
+        now.start();
     }
 
     @Override
-    protected void onPause() { super.onPause(); handler.removeCallbacks(keep); stopRepeat(); stopSpelling(); routine = null; }
+    protected void onPause() { super.onPause(); handler.removeCallbacks(keep); now.stop(); stopRepeat(); stopSpelling(); routine = null; }
 
     @Override
     protected void onDestroy() { super.onDestroy();

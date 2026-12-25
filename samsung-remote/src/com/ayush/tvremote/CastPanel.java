@@ -10,7 +10,6 @@ import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.drawable.BitmapDrawable;
 import android.os.Handler;
 import android.view.Gravity;
 import android.media.MediaMetadataRetriever;
@@ -48,6 +47,8 @@ class CastPanel {
     static volatile boolean downloading;
     /** The saved link whose video is being chosen. */
     private volatile String link;
+    /** The title and picture of the page last opened. */
+    private volatile Map<String, String> about = new HashMap<String, String>();
     private AlertDialog controls;
     private TextView heading;
     private final MainActivity app;
@@ -81,6 +82,9 @@ class CastPanel {
         button(add, "Add URL", new View.OnClickListener() { public void onClick(View v) { addUrl(); } });
         button(add, "Add file", new View.OnClickListener() { public void onClick(View v) { addFile(); } });
         button(add, "Website", new View.OnClickListener() { public void onClick(View v) { website(""); } });
+        button(add, "YouTube", new View.OnClickListener() {
+            public void onClick(View v) { app.startActivity(new Intent(app, BrowseActivity.class)); }
+        });
 
         ScrollView scroll = new ScrollView(app);
         LinearLayout list = app.column();
@@ -91,7 +95,7 @@ class CastPanel {
         for (int i = 0; i < saved.size(); i++) {
             if (i % 2 == 0) {
                 row = new LinearLayout(app);
-                list.addView(row, new LinearLayout.LayoutParams(-1, app.dp(96)));
+                list.addView(row, new LinearLayout.LayoutParams(-1, app.dp(128)));
             }
             tile(row, saved.get(i));
         }
@@ -112,11 +116,26 @@ class CastPanel {
         return b;
     }
 
+    /** A saved video: its picture with the name under it. */
     private void tile(LinearLayout row, final String[] item) {
-        final Button b = button(row, item[0], new View.OnClickListener() { public void onClick(View v) { play(item[0], item[1]); } });
-        b.setMaxLines(3);
-        b.setPadding(app.dp(6), app.dp(4), app.dp(6), app.dp(4));
-        b.setOnLongClickListener(new View.OnLongClickListener() {
+        LinearLayout box = app.column();
+        box.setBackgroundColor(0xFF3A3B42);
+        final ImageView picture = new ImageView(app);
+        picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        box.addView(picture, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView name = new TextView(app);
+        name.setText(item[0]);
+        name.setTextColor(Color.WHITE);
+        name.setTextSize(12);
+        name.setMaxLines(2);
+        name.setGravity(Gravity.CENTER);
+        name.setPadding(app.dp(4), app.dp(2), app.dp(4), app.dp(2));
+        box.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
+        lp.setMargins(app.dp(4), app.dp(4), app.dp(4), app.dp(4));
+        row.addView(box, lp);
+        box.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { play(item[0], item[1]); } });
+        box.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) {
                 new AlertDialog.Builder(app).setTitle("Remove from the list?").setMessage(item[0])
                     .setPositiveButton("Remove", new DialogInterface.OnClickListener() {
@@ -131,7 +150,16 @@ class CastPanel {
                 return true;
             }
         });
-        if (!item[1].startsWith("content:") && !item[1].startsWith("file:")) return;
+        String id = PageVideo.youtubeId(item[1]);
+        if (item[2].length() > 0 || id != null) {
+            Images.show(picture, id != null ? YouTubeData.thumbnail(id) : item[2]);
+            return;
+        }
+        if (!item[1].startsWith("content:") && !item[1].startsWith("file:")) {
+            picture.setImageResource(android.R.drawable.ic_media_play);
+            picture.setScaleType(ImageView.ScaleType.CENTER);
+            return;
+        }
         work.execute(new Runnable() {
             public void run() {
                 MediaMetadataRetriever m = new MediaMetadataRetriever();
@@ -139,17 +167,10 @@ class CastPanel {
                     m.setDataSource(app, Uri.parse(item[1]));
                     Bitmap frame = m.getFrameAtTime(1000000);
                     if (frame == null) return;
-                    int height = app.dp(56);
+                    int height = app.dp(90);
                     final Bitmap small = Bitmap.createScaledBitmap(frame,
                             Math.max(1, frame.getWidth() * height / frame.getHeight()), height, true);
-                    app.runOnUiThread(new Runnable() {
-                        public void run() {
-                            BitmapDrawable picture = new BitmapDrawable(app.getResources(), small);
-                            picture.setBounds(0, 0, small.getWidth(), small.getHeight());
-                            b.setCompoundDrawables(null, picture, null, null);
-                            b.setMaxLines(1);
-                        }
-                    });
+                    app.runOnUiThread(new Runnable() { public void run() { picture.setImageBitmap(small); } });
                 } catch (Exception ignored) {
                 } finally {
                     try { m.release(); } catch (Exception ignored) {}
@@ -229,18 +250,20 @@ class CastPanel {
         List<String[]> out = new ArrayList<String[]>();
         for (String line : prefs.getString("library", "").split("\n")) {
             String[] parts = line.split("\t");
-            if (parts.length == 2) out.add(parts);
+            if (parts.length >= 2) out.add(new String[]{parts[0], parts[1], parts.length > 2 ? parts[2] : ""});
         }
         return out;
     }
 
     /** Adds a video to the list, or removes it if name is null. */
-    private void remember(String name, String address) {
+    private void remember(String name, String address) { remember(name, address, ""); }
+
+    private synchronized void remember(String name, String address, String picture) {
         StringBuilder s = new StringBuilder();
-        if (name != null) s.append(name.replaceAll("[\t\n]", " ")).append('\t').append(address).append('\n');
+        if (name != null) s.append(name.replaceAll("[\t\n]", " ")).append('\t').append(address).append('\t').append(picture).append('\n');
         int kept = 0;
         for (String[] item : library())
-            if (!item[1].equals(address) && kept++ < 29) s.append(item[0]).append('\t').append(item[1]).append('\n');
+            if (!item[1].equals(address) && kept++ < 29) s.append(item[0]).append('\t').append(item[1]).append('\t').append(item[2]).append('\n');
         prefs.edit().putString("library", s.toString()).apply();
     }
 
@@ -266,8 +289,19 @@ class CastPanel {
     }
 
     private void open(final String name, final String address) {
-        String id = PageVideo.youtubeId(address);
-        if (id != null) { app.cast(id); return; }
+        final String id = PageVideo.youtubeId(address);
+        if (id != null) {
+            app.cast(id);
+            work.execute(new Runnable() {
+                public void run() {
+                    try {
+                        String title = YouTubeData.title(id);
+                        if (title.length() > 0) saved(title, address, "");
+                    } catch (Exception ignored) {}
+                }
+            });
+            return;
+        }
         say("Getting the video");
         work.execute(new Runnable() {
             public void run() {
@@ -279,7 +313,11 @@ class CastPanel {
                     }
                     if (address.startsWith("file:")) { send(new Session(name, address), 0); return; }
                     final Map<String, String> headers = new HashMap<String, String>();
-                    final List<String> found = PageVideo.find(address, headers);
+                    final Map<String, String> info = new HashMap<String, String>();
+                    final List<String> found = PageVideo.find(address, headers, info);
+                    about = info;
+                    if (info.containsKey("title") && !found.contains(address))
+                        saved(info.get("title"), address, info.containsKey("image") ? info.get("image") : "");
                     if (found.isEmpty()) {
                         say("The page hides its video. Play it here and tap the videos button.");
                         app.runOnUiThread(new Runnable() { public void run() { website(address); } });
@@ -292,7 +330,7 @@ class CastPanel {
                             if (app.isFinishing()) return;
                             String[] names = new String[found.size()];
                             for (int i = 0; i < names.length; i++) names[i] = PageVideo.label(found.get(i));
-                            new AlertDialog.Builder(app).setTitle("Videos on this page")
+                            new AlertDialog.Builder(app).setTitle(info.containsKey("title") ? info.get("title") : "Videos on this page")
                                 .setItems(names, new DialogInterface.OnClickListener() {
                                     public void onClick(DialogInterface d, final int i) {
                                         ask(found.get(i), found, headers, null);
@@ -312,6 +350,12 @@ class CastPanel {
         });
     }
 
+    /** Updates a saved link with what was learnt about it. */
+    private void saved(String name, String address, String picture) {
+        remember(name, address, picture);
+        app.runOnUiThread(new Runnable() { public void run() { if (pad != null && status.isShown()) show(pad); } });
+    }
+
     /** Asks whether to play straight away or save the video on the phone first. */
     private void ask(final String url, final List<String> others, final Map<String, String> headers, final List<String> captions) {
         app.runOnUiThread(new Runnable() {
@@ -322,10 +366,37 @@ class CastPanel {
                 prompt();
             }
             private void prompt() {
-                boolean stream = CastServer.extension(url).equals("m3u8");
-                new AlertDialog.Builder(app).setTitle(PageVideo.label(url))
-                    .setMessage(stream ? "This is a stream. Downloading it first works on more TVs and lets you seek."
-                            : "If it will not play now, download it first.")
+                final boolean stream = CastServer.extension(url).equals("m3u8");
+                Map<String, String> info = about;
+                LinearLayout form = app.column();
+                form.setPadding(app.dp(20), app.dp(8), app.dp(20), 0);
+                if (info.containsKey("image")) {
+                    ImageView picture = new ImageView(app);
+                    picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    form.addView(picture, new LinearLayout.LayoutParams(-1, app.dp(160)));
+                    Images.show(picture, info.get("image"));
+                }
+                final TextView words = new TextView(app);
+                final String text = (PageVideo.quality(url).length() > 0 ? PageVideo.quality(url) + "  \u00B7  " : "")
+                        + (stream ? "Stream. Downloading it first works on more TVs."
+                        : CastServer.extension(url).toUpperCase(Locale.ROOT) + ". If it will not play now, download it first.");
+                words.setText(text);
+                form.addView(words);
+                if (!stream) work.execute(new Runnable() {
+                    public void run() {
+                        try {
+                            HttpURLConnection c = CastServer.connect(url, "bytes=0-0", headers);
+                            String range = c.getHeaderField("Content-Range");
+                            c.disconnect();
+                            if (range == null || !range.matches(".*/\\d+")) return;
+                            final long size = Long.parseLong(range.substring(range.indexOf('/') + 1));
+                            app.runOnUiThread(new Runnable() {
+                                public void run() { words.setText(size / 1000000 + " MB  \u00B7  " + text); }
+                            });
+                        } catch (Exception ignored) {}
+                    }
+                });
+                new AlertDialog.Builder(app).setTitle(info.containsKey("title") ? info.get("title") : PageVideo.title(url)).setView(form)
                     .setPositiveButton("Download, then play", new DialogInterface.OnClickListener() {
                         public void onClick(DialogInterface d, int w) { pickQuality(url, headers); }
                     })
@@ -495,6 +566,7 @@ class CastPanel {
             throw e;
         }
         session = s;
+        Playback.current = new Playback.Cast(tv.host(), s.title);
         say(extension.equals("m3u8") ? "Sent a stream. Not every TV can play these." : "Playing on the TV. Keep the phone on this Wi-Fi.");
         app.runOnUiThread(new Runnable() { public void run() { player(); } });
         if (resume > 0) {
@@ -714,6 +786,9 @@ class CastPanel {
             if (data.getStringExtra(h[1]) != null) headers.put(h[0], data.getStringExtra(h[1]));
         headers.put("Cookie-Host", Uri.parse(url).getHost());
         link = null;
+        Map<String, String> info = new HashMap<String, String>();
+        if (data.getStringExtra("title") != null) info.put("title", data.getStringExtra("title"));
+        about = info;
         final List<String> videos = data.getStringArrayListExtra("videos");
         final List<String> captions = data.getStringArrayListExtra("captions");
         say("Getting the video");

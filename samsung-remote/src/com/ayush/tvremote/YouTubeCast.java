@@ -15,17 +15,28 @@ class YouTubeCast {
     static int WAIT_MS = 1500;
 
     static void play(String tvIp, String videoId, Runnable openYouTube) throws Exception {
-        String screen = screenId(tvIp, openYouTube);
+        String[] bound = bind(screenId(tvIp, openYouTube));
+        String body = "count=1&req0__sc=setPlaylist&req0_videoId=" + enc(videoId)
+                + "&req0_currentTime=0&req0_currentIndex=-1&req0_audioOnly=false&req0_listId=";
+        post(LOUNGE + "bc/bind?SID=" + enc(bound[1]) + "&gsessionid=" + enc(bound[2]) + "&RID=1&VER=8&CVER=1", body, bound[0]);
+    }
+
+    /** Joins the screen as a remote control. Returns {token, session ID, server session ID, first reply}. */
+    static String[] bind(String screen) throws IOException {
         String token = match(post(LOUNGE + "pairing/get_lounge_token_batch", "screen_ids=" + enc(screen), null),
                 "\"loungeToken\"\\s*:\\s*\"([^\"]+)\"");
         String bind = "device=REMOTE_CONTROL&id=aaaaaaaaaaaaaaaaaaaaaaaaaa&name=" + enc("Sam TV Remote")
                 + "&mdx-version=3&pairing_type=cast&app=android-phone-13.14.55";
         String reply = post(LOUNGE + "bc/bind?RID=0&VER=8&CVER=1", bind, token);
-        String sid = match(reply, "\"c\",\\s*\"([^\"]+)\"");
-        String session = match(reply, "\"S\",\\s*\"([^\"]+)\"");
-        String body = "count=1&req0__sc=setPlaylist&req0_videoId=" + enc(videoId)
-                + "&req0_currentTime=0&req0_currentIndex=-1&req0_audioOnly=false&req0_listId=";
-        post(LOUNGE + "bc/bind?SID=" + enc(sid) + "&gsessionid=" + enc(session) + "&RID=1&VER=8&CVER=1", body, token);
+        return new String[]{token, match(reply, "\"c\",\\s*\"([^\"]+)\""), match(reply, "\"S\",\\s*\"([^\"]+)\""), reply};
+    }
+
+    /** The screen ID if YouTube is already open on the TV, else null. */
+    static String runningScreenId(String tvIp) throws IOException {
+        SamsungWifi.checkLocal(tvIp);
+        String xml = read(open("http://" + tvIp + ":" + DIAL_PORT + "/ws/apps/YouTube"));
+        Matcher m = Pattern.compile("<screenId>([^<]+)</screenId>").matcher(xml);
+        return xml.contains("<state>running</state>") && m.find() ? m.group(1) : null;
     }
 
     /** YouTube's screen ID. Starts the app only if it is not already running. */
@@ -59,7 +70,7 @@ class YouTubeCast {
         return c;
     }
 
-    private static String post(String url, String body, String token) throws IOException {
+    static String post(String url, String body, String token) throws IOException {
         HttpURLConnection c = open(url);
         c.setRequestMethod("POST");
         c.setDoOutput(true);
@@ -86,5 +97,5 @@ class YouTubeCast {
         return m.group(1);
     }
 
-    private static String enc(String s) throws UnsupportedEncodingException { return URLEncoder.encode(s, "UTF-8"); }
+    static String enc(String s) throws UnsupportedEncodingException { return URLEncoder.encode(s, "UTF-8"); }
 }
