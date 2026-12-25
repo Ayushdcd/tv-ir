@@ -772,7 +772,7 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     tv.setHost(ip);
-                    tv.connect();
+                    tv.pair();
                     say("Connected");
                 } catch (Exception e) {
                     say("Could not connect: " + e.getMessage());
@@ -914,8 +914,34 @@ public class MainActivity extends Activity {
         repeating = null;
     }
 
+    /** Connects quietly while the remote is open, so the first press is not slow. */
+    private final Runnable keep = new Runnable() {
+        public void run() {
+            if (net.isShutdown()) return;
+            net.execute(new Runnable() {
+                public void run() {
+                    // Only with a saved permission, so that nothing pops up on the TV unasked.
+                    if (tv.host().length() == 0 || !tv.paired()) return;
+                    if (tv.isOpen()) { tv.ping(); return; }
+                    try { tv.connect(1500, 5000); badge(false); irUntil = 0; }
+                    catch (Exception e) {
+                        if (tv.relocate()) try { tv.connect(1500, 5000); } catch (Exception ignored) {}
+                    }
+                }
+            });
+            handler.postDelayed(this, 20000);
+        }
+    };
+
     @Override
-    protected void onPause() { super.onPause(); stopRepeat(); stopSpelling(); routine = null; }
+    protected void onResume() {
+        super.onResume();
+        handler.removeCallbacks(keep);
+        if (wifi) handler.post(keep);
+    }
+
+    @Override
+    protected void onPause() { super.onPause(); handler.removeCallbacks(keep); stopRepeat(); stopSpelling(); routine = null; }
 
     @Override
     protected void onDestroy() { super.onDestroy();

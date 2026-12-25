@@ -26,11 +26,48 @@ class SamsungWifi {
 
     String host() { return prefs.getString("ip", ""); }
 
+    /** The permission the TV gave is kept unless this is a different TV, so it is not asked for again. */
     void setHost(String ip) {
         close();
-        // An explicit Connect from setup pairs afresh.
-        prefs.edit().putString("ip", ip).remove("token").remove("pin").apply();
-        if (ip.length() == 0) close();
+        String id = "";
+        try { checkLocal(ip); id = info(ip, 1500).getJSONObject("device").optString("id"); }
+        catch (Exception ignored) {}
+        String old = prefs.getString("id", "");
+        boolean same = old.length() > 0 && id.length() > 0 ? old.equals(id) : ip.equals(host());
+        SharedPreferences.Editor e = prefs.edit().putString("ip", ip);
+        if (!same) e.remove("token").remove("pin").remove("id");
+        e.apply();
+    }
+
+    /** For setup: connects, and pairs afresh only if the saved permission no longer works. */
+    void pair() throws Exception {
+        try { connect(); }
+        catch (SSLException e) {
+            prefs.edit().remove("token").remove("pin").apply();
+            connect();
+        }
+    }
+
+    /** Routers hand out new addresses. Finds the paired TV again by its ID; true if its address changed. */
+    boolean relocate() {
+        String id = prefs.getString("id", "");
+        if (id.length() == 0 || reachable(1500)) return false;
+        try {
+            for (String[] found : find()) {
+                if (!id.equals(info(found[0], 1500).getJSONObject("device").optString("id"))) continue;
+                close();
+                prefs.edit().putString("ip", found[0]).apply();
+                return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    /** Keeps an idle connection open, and notices when it has dropped. */
+    void ping() {
+        if (!open) return;
+        try { frame(9, new byte[0]); }
+        catch (IOException e) { close(); }
     }
 
     static void checkLocal(String ip) throws IOException {
@@ -92,7 +129,11 @@ class SamsungWifi {
                 if (data != null && data.has("token")) prefs.edit().putString("token", data.getString("token")).apply();
                 break;
             }
-            if (event.equals("ms.channel.unauthorized")) throw new IOException("The TV denied access. Allow this app in the TV's device settings.");
+            if (event.equals("ms.channel.unauthorized")) {
+                // A token the TV has forgotten is useless; the next try asks for permission again.
+                prefs.edit().remove("token").apply();
+                throw new IOException("The TV denied access. Allow this app in the TV's device settings.");
+            }
             if (event.equals("ms.channel.timeOut")) throw new IOException("No one pressed Allow on the TV.");
         }
         socket.setSoTimeout(0);
