@@ -4,12 +4,14 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.MutableContextWrapper;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.*;
 import android.widget.*;
@@ -21,8 +23,20 @@ public class BrowserActivity extends Activity {
     private ValueCallback<android.net.Uri[]> chooser;
     private EditText address;
     private Button videos;
-    private final Set<String> found = Collections.synchronizedSet(new LinkedHashSet<String>());
-    private final Set<String> captions = Collections.synchronizedSet(new LinkedHashSet<String>());
+    private Set<String> found, captions;
+    private Kept kept;
+
+    /** A page kept alive between visits, with its history, scroll position and sign-in. */
+    private static class Kept {
+        WebView web;
+        MutableContextWrapper context;
+        final Set<String> found = Collections.synchronizedSet(new LinkedHashSet<String>());
+        final Set<String> captions = Collections.synchronizedSet(new LinkedHashSet<String>());
+    }
+
+    /** Seedr and other websites each keep their own place. */
+    private static final Map<String, Kept> pages = new HashMap<String, Kept>();
+    private String slot;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -42,7 +56,22 @@ public class BrowserActivity extends Activity {
             }
         });
         root.addView(address, new LinearLayout.LayoutParams(-1, -2));
-        web = new WebView(this);
+        String start = getIntent().getStringExtra("url");
+        if (start == null) start = "";
+        slot = start.contains("seedr.cc") ? "seedr" : "web";
+        kept = pages.get(slot);
+        boolean fresh = kept == null;
+        if (fresh) {
+            kept = new Kept();
+            kept.context = new MutableContextWrapper(getApplicationContext());
+            kept.context.setBaseContext(this);
+            kept.web = new WebView(kept.context);
+            pages.put(slot, kept);
+        } else kept.context.setBaseContext(this);
+        web = kept.web;
+        found = kept.found;
+        captions = kept.captions;
+        if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
         root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         videos = new Button(this);
         videos.setText("Play the video on this page to find it");
@@ -120,8 +149,32 @@ public class BrowserActivity extends Activity {
                 return null;
             }
         });
-        String start = getIntent().getStringExtra("url");
-        go(start == null ? "" : start);
+        // Come back to the same place, unless asked for a particular page.
+        boolean particular = start.length() > 0 && !start.equals("https://www.seedr.cc/");
+        String last = getSharedPreferences("tv", MODE_PRIVATE).getString("last_" + slot, "");
+        if (particular && !start.equals(web.getUrl())) go(start);
+        else if (fresh) go(last.length() > 0 ? last : start);
+        else {
+            address.setText(web.getUrl());
+            if (!found.isEmpty()) videos.setText("Videos found: " + found.size() + " (tap to play on TV)");
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        String url = web.getUrl();
+        if (url != null && url.startsWith("http"))
+            getSharedPreferences("tv", MODE_PRIVATE).edit().putString("last_" + slot, url).apply();
+        CookieManager.getInstance().flush();
+        // Stops the page's video playing on the phone while the remote is in use.
+        web.onPause();
+        super.onPause();
     }
 
     private void go(String url) {
@@ -171,9 +224,14 @@ public class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        // Keeps sign-ins for next time.
-        CookieManager.getInstance().flush();
-        web.destroy();
+        // The page is kept for next time, without holding on to this screen.
+        if (kept.context.getBaseContext() == this) {
+            ((ViewGroup) web.getParent()).removeView(web);
+            web.setWebViewClient(new WebViewClient());
+            web.setWebChromeClient(null);
+            web.setDownloadListener(null);
+            kept.context.setBaseContext(getApplicationContext());
+        }
         super.onDestroy();
     }
 }

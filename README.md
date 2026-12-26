@@ -4,7 +4,7 @@ Two small Android remote apps written in plain Java, with no third-party librari
 
 | Folder | App |
 | --- | --- |
-| `samsung-remote` | Samsung TV remote: IR and Wi-Fi control, voice commands, typing, YouTube playback (v10.0) |
+| `samsung-remote` | Samsung TV remote: IR and Wi-Fi control, voice commands, typing, YouTube playback (v10.1) |
 | `bpl-remote` | Power-code finder for a BPL TV over IR (NEC codes; not confirmed for BPL) |
 
 ## Build
@@ -59,7 +59,7 @@ Behaviour depends on the TV model, so confirm each feature on a real TV.
 - Move to a Gradle project
 - Split `MainActivity` into smaller classes
 
-## Cast, apps and your own buttons (v10.0)
+## Cast, apps and your own buttons (v10.1)
 
 - **Cast tab:** *Add URL* takes a direct video link, a web page with a video file on it, or a YouTube link.
   *Add file* picks a video on the phone. Tap a saved item to play it, long-press to remove it.
@@ -67,14 +67,14 @@ Behaviour depends on the TV model, so confirm each feature on a real TV.
 - Protected or script-built pages (Netflix, Hotstar and the like) cannot be cast this way.
 - **Apps** lists the apps on the TV. The two **+** buttons run a voice phrase or routine; long-press to change one.
 
-## Player, subtitles, quality and websites (v10.0)
+## Player, subtitles, quality and websites (v10.1)
 
 - After casting, the **player** screen has a seek bar, -10 s, +30 s, pause and stop. Reopen it with *Cast > Player*.
 - **Subtitles:** an SRT or VTT file on the phone, a link, or one found on the page. Not for `.m3u8` streams.
 - **Quality** appears when a link offers several versions. A single `.mp4` file has only one.
 - **Website:** browse to a page, start its video, then tap *Videos found*. Protected (DRM) video does not work.
 
-## Download, then play (v10.0)
+## Download, then play (v10.1)
 
 - After choosing a video, pick **Download, then play**. Use it when a site or the TV refuses to play it directly.
 - Streams (`.m3u8`) are joined into one file. Protected, live and separate-sound streams are not supported.
@@ -82,15 +82,21 @@ Behaviour depends on the TV model, so confirm each feature on a real TV.
 - Tapping the video that is already on the TV opens the player. To pick another from the same page, tap Stop first.
 - The casting notification has -10 s, play/pause, +30 s and Stop. Tap it to open the player.
 
-## Now playing, YouTube browsing and staying connected (v10.0)
+## Now playing, YouTube browsing and staying connected (v10.1)
 
 - A bar at the top shows the video on the TV (YouTube, or one you cast) with a seek bar. The notification has the same.
 - **Cast > YouTube** (and any YouTube search) opens a list with thumbnails. Swipe sideways for categories, long-press for details.
 - The TV's permission is kept, and the app reconnects by itself. On the TV, set *Access Notification* to *First Time Only*.
 - **Cast > Seedr** opens seedr.cc inside the app: add a torrent file or magnet link there, then tap the video file to play it on the TV.
 
-## New layout (v10.0)
+## New layout (v10.1)
 
 - Top: Power, connection pill (tap for IR/Wi-Fi and retry), Source, Sleep, gear (Set up TV, Play setup, Routines).
 - Centre card: D-pad, Touch, 123, Type, Cast. Type and Cast hide some lower rows to make room.
 - Below: volume and channel rockers, Speak, playback keys, Apps, two shortcuts, and *More* for Menu, Exit and colour keys.
+
+## Audio language, your place, and now watching (v10.1)
+
+- **Player > Audio language** for MKV and MP4 files with several tracks. Not for `.m3u8` streams.
+- The Web, Seedr and YouTube screens reopen where you left them.
+- Tap the now-playing bar during YouTube for Previous, Next, the channel's videos, similar videos and Up next.

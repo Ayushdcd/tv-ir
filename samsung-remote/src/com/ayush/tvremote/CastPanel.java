@@ -36,6 +36,9 @@ class CastPanel {
         String address;
         Map<String, String> headers;
         byte[] subtitle;
+        /** Set when one audio language was chosen: the changes that hide the others. */
+        List<Tracks.Patch> patches;
+        int audio = -1;
         final List<String> captions = new ArrayList<String>();
         final List<String[]> qualities = new ArrayList<String[]>();
         Session(String title, String address) { this.title = title; this.address = address; this.link = address; }
@@ -570,8 +573,9 @@ class CastPanel {
         // A playlist points at many other files, so the TV has to fetch it itself.
         if (extension.equals("m3u8")) video = s.address;
         else {
-            String path = server.add(tv.host(), extension, s.address.startsWith("content:") || s.address.startsWith("file:")
-                    ? file(Uri.parse(s.address)) : CastServer.remote(s.address, s.headers));
+            CastServer.Item item = source(s);
+            if (s.patches != null) item = Tracks.patched(item, s.patches);
+            String path = server.add(tv.host(), extension, item);
             if (subtitle != null) server.subtitle(path, subtitle);
             video = base + path;
         }
@@ -593,6 +597,49 @@ class CastPanel {
         }
     }
 
+    private CastServer.Item source(Session s) {
+        return s.address.startsWith("content:") || s.address.startsWith("file:")
+                ? file(Uri.parse(s.address)) : CastServer.remote(s.address, s.headers);
+    }
+
+    /** Reads the languages in the file and lets one be chosen. */
+    private void audio() {
+        final Session s = session;
+        if (CastServer.extension(s.address).equals("m3u8")) {
+            say("Audio cannot be chosen for a stream. Use the original MKV or MP4 file.");
+            return;
+        }
+        say("Reading the audio tracks");
+        work.execute(new Runnable() {
+            public void run() {
+                try {
+                    final Tracks.Found found = Tracks.scan(source(s));
+                    if (found.audio.size() < 2) {
+                        say(found.audio.isEmpty() ? "Audio tracks could not be read. Only MKV and MP4 files are supported."
+                                : "This file has only one audio track.");
+                        return;
+                    }
+                    app.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (app.isFinishing()) return;
+                            String[] names = new String[found.audio.size()];
+                            for (int i = 0; i < names.length; i++) names[i] = found.audio.get(i).label(i + 1);
+                            new AlertDialog.Builder(app).setTitle("Audio language")
+                                .setSingleChoiceItems(names, s.audio, new DialogInterface.OnClickListener() {
+                                    public void onClick(DialogInterface d, int i) {
+                                        d.dismiss();
+                                        s.audio = i;
+                                        s.patches = found.only(i);
+                                        reload(s, s.address, s.subtitle);
+                                    }
+                                }).show();
+                        }
+                    });
+                } catch (Exception e) { say("Audio: " + e.getMessage()); }
+            }
+        });
+    }
+
     /** Sends the session again after its quality or subtitles changed, from the same place. */
     private void reload(final Session s, final String address, final byte[] subtitle) {
         say("Restarting the video where it was");
@@ -603,6 +650,8 @@ class CastPanel {
                 try {
                     int at = 0;
                     try { at = Dlna.position(tv.host())[0]; } catch (Exception ignored) {}
+                    // Another file has its tracks in other places.
+                    if (!address.equals(before)) { s.patches = null; s.audio = -1; }
                     s.address = address;
                     s.subtitle = subtitle;
                     send(s, at);
@@ -664,6 +713,8 @@ class CastPanel {
         button(r, "Subtitles", new View.OnClickListener() { public void onClick(View v) { subtitles(); } });
         button(r, "Quality", new View.OnClickListener() { public void onClick(View v) { quality(); } });
         button(r, "Stop", new View.OnClickListener() { public void onClick(View v) { stop(); controls.dismiss(); } });
+        r = row(form);
+        button(r, "Audio language", new View.OnClickListener() { public void onClick(View v) { audio(); } });
 
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar b, int at, boolean user) {

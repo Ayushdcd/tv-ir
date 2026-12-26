@@ -80,6 +80,15 @@ public class CastTest {
         check("A & B".equals(about.get("title")) && "https://e.example/i.jpg".equals(about.get("image")), "about " + about);
         check(Zones.at(0, 0, 100) == Zones.OK && Zones.at(0, -70, 100) == Zones.UP && Zones.at(0, 70, 100) == Zones.DOWN
                 && Zones.at(-70, 5, 100) == Zones.LEFT && Zones.at(70, -5, 100) == Zones.RIGHT && Zones.at(90, 90, 100) == Zones.NONE, "zones");
+        // Patches land at the right place however the stream is cut up.
+        CastServer.Item changed = Tracks.patched(CastServer.bytes(video),
+                java.util.Collections.singletonList(new Tracks.Patch(70000, new byte[]{1, 2, 3, 4})));
+        CastServer.Part part = changed.open(70002, -1);
+        check(part.in.read(new byte[1]) == 1, "read");
+        byte[] next = new byte[2];
+        new DataInputStream(part.in).readFully(next);
+        check(next[0] == 4 && next[1] == video[70004], "patched");
+        check(Tracks.languageName("mal").equals("Malayalam") && Tracks.languageName("ta").equals("Tamil"), "language");
         System.out.println("casting ok");
         System.exit(0);
     }

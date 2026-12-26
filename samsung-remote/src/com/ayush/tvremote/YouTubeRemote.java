@@ -16,6 +16,7 @@ class YouTubeRemote implements Playback.Player {
     private volatile boolean closed;
     private String videoId = "", title = "", titled = "", acked = "0";
     private int playerState;
+    private String upNext = "";
     private double position, duration;
     private long updated, asked;
 
@@ -50,6 +51,8 @@ class YouTubeRemote implements Playback.Player {
             acked = m.group(1);
             String name = m.group(2), body = m.group(3) == null ? "" : m.group(3);
             if (name.equals("loungeScreenDisconnected")) closed = true;
+            // The video the TV's YouTube will play next by itself.
+            if (name.equals("autoplayUpNext")) upNext = value(body, "videoId");
             if (!name.equals("nowPlaying") && !name.equals("onStateChange")) continue;
             String id = value(body, "videoId");
             if (name.equals("nowPlaying")) {
@@ -103,6 +106,12 @@ class YouTubeRemote implements Playback.Player {
         }
         return state(now);
     }
+
+    synchronized String upNext() { return upNext; }
+
+    void next() throws Exception { send("next", ""); }
+
+    void previous() throws Exception { send("previous", ""); }
 
     public void play() throws Exception { send("play", ""); note(1); }
     public void pause() throws Exception { send("pause", ""); note(2); }

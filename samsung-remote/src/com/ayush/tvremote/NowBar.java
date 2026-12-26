@@ -28,6 +28,10 @@ class NowBar {
     /** The video the notification was last opened for, so that dismissing it is respected. */
     private static String notified = "";
 
+    interface Listener { void playing(Playback.State s); }
+
+    Listener listener;
+
     private interface Action { void run(Playback.Player p) throws Exception; }
 
     NowBar(Activity app, SamsungWifi tv) {
@@ -49,7 +53,12 @@ class NowBar {
         title.setSingleLine(true);
         title.setTextSize(13);
         title.setPadding(dp(12), 0, dp(4), 0);
-        title.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (app instanceof MainActivity) ((MainActivity) app).openPlayer(); } });
+        title.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                if (shown.videoId.length() == 0) {
+                    if (app instanceof MainActivity) ((MainActivity) app).openPlayer();
+                } else if (app instanceof BrowseActivity) ((BrowseActivity) app).watch(shown.videoId);
+                else app.startActivity(new Intent(app, BrowseActivity.class).putExtra("video", shown.videoId));
+            } });
         middle.addView(title);
         seek = new SeekBar(app);
         middle.addView(seek, new LinearLayout.LayoutParams(-1, dp(28)));
@@ -176,8 +185,9 @@ class NowBar {
     private void show(Playback.State s) {
         if (s == null || !s.active) { bar.setVisibility(View.GONE); return; }
         shown = s;
+        if (listener != null) listener.playing(s);
         bar.setVisibility(View.VISIBLE);
-        title.setText(s.title);
+        title.setText(s.videoId.length() > 0 ? s.title + "  \u203A" : s.title);
         toggle.setText(s.playing ? "\u275A\u275A" : "\u25B6");
         boolean youtube = s.videoId.length() > 0;
         picture.setVisibility(youtube ? View.VISIBLE : View.GONE);
