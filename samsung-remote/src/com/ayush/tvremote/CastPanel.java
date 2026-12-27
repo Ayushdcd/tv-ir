@@ -589,7 +589,12 @@ class CastPanel {
         session = s;
         Playback.current = new Playback.Cast(tv.host(), s.title);
         say(extension.equals("m3u8") ? "Sent a stream. Not every TV can play these." : "Playing on the TV. Keep the phone on this Wi-Fi.");
-        app.runOnUiThread(new Runnable() { public void run() { player(); } });
+        app.runOnUiThread(new Runnable() {
+            public void run() {
+                player();
+                CastService.askToStayAwake(app);
+            }
+        });
         if (resume > 0) {
             // The TV only accepts a jump once the video has started.
             for (int i = 0; i < 20 && !Dlna.state(tv.host()).equals("PLAYING"); i++) Thread.sleep(500);

@@ -89,6 +89,39 @@ public class CastTest {
         new DataInputStream(part.in).readFully(next);
         check(next[0] == 4 && next[1] == video[70004], "patched");
         check(Tracks.languageName("mal").equals("Malayalam") && Tracks.languageName("ta").equals("Tamil"), "language");
+        // An ad is muted, skipped once the TV allows it, and the sound comes back as it was.
+        AdSkipper a = new AdSkipper();
+        a.event("onVolumeChanged", "\"volume\":\"40\",\"muted\":\"false\"", 1000);
+        a.event("onVolumeChanged", "\"volume\":\"0\",\"muted\":\"false\"", 1500);
+        check(a.event("onAdStateChange", "\"adState\":\"1\",\"isSkipEnabled\":\"false\"", 1600).toString()
+                .equals("[setVolume&req0_volume=40&req0_muted=true]"), "mute");
+        check(a.event("adPlaying", "\"isSkipEnabled\":\"true\"", 7000).toString()
+                .equals("[skipAd, setVolume&req0_volume=40&req0_muted=false]"), "skip");
+        check(a.event("onStateChange", "\"state\":\"1\",\"currentTime\":\"0\"", 8000).isEmpty(), "quiet after");
+        // A sponsor part is jumped over when playback reaches it, but not while paused.
+        AdSkipper b = new AdSkipper();
+        b.event("nowPlaying", "\"videoId\":\"abc\",\"state\":\"1\",\"currentTime\":\"5\"", 1000);
+        check(b.wanted().equals("abc") && b.wanted().length() == 0, "look up once");
+        b.segments("abc", java.util.Collections.singletonList(new double[]{10, 40.5}));
+        check(b.tick(3000).isEmpty(), "before the part");
+        check(b.tick(6500).toString().equals("[seekTo&req0_newTime=40.5]"), "jump");
+        b.event("onStateChange", "\"state\":\"2\",\"currentTime\":\"15\"", 20000);
+        check(b.tick(21000).isEmpty(), "paused");
+        // A website that drops the connection half way does not cut the TV off.
+        final int[] opens = {0};
+        final CastServer.Item whole = CastServer.bytes(video);
+        String flaky = CastServer.get().add("127.0.0.1", "mp4", new CastServer.Item() {
+            public CastServer.Part open(long from, long to) throws java.io.IOException {
+                CastServer.Part p = whole.open(from, to);
+                if (opens[0]++ == 0) p.in = new java.io.ByteArrayInputStream(java.util.Arrays.copyOfRange(video, (int) from, (int) from + 1000));
+                return p;
+            }
+        });
+        java.net.HttpURLConnection fc = (java.net.HttpURLConnection) new java.net.URL("http://127.0.0.1:" + CastServer.get().port() + flaky).openConnection();
+        byte[] all = new byte[video.length];
+        new DataInputStream(fc.getInputStream()).readFully(all);
+        check(java.util.Arrays.equals(all, video) && opens[0] == 2, "resumed");
+        CastServer.shutdown();
         System.out.println("casting ok");
         System.exit(0);
     }

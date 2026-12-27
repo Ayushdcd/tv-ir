@@ -1,11 +1,17 @@
 package com.ayush.tvremote;
 
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.DialogInterface;
+import android.net.Uri;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -29,9 +35,34 @@ public class CastService extends Service {
     private PowerManager.WakeLock wake;
     private MediaSession media;
     private boolean playing, seen, alive = true, reading;
-    private int position, duration, stopped;
+    private int position, duration, stopped, away;
+    private SharedPreferences prefs;
+    private SamsungWifi tv;
+    private boolean youtube;
+    /** Checks in a row that got no answer at all. */
+    private int lost;
 
     private interface Action { void run(Playback.Player player) throws Exception; }
+
+    /** Android, and some makers more than others, stops background apps to save battery. Asks once to be spared. */
+    static void askToStayAwake(final Activity app) {
+        final SharedPreferences prefs = app.getSharedPreferences("tv", MODE_PRIVATE);
+        PowerManager power = (PowerManager) app.getSystemService(POWER_SERVICE);
+        if (Build.VERSION.SDK_INT < 23 || prefs.getBoolean("asked_battery", false) || app.isFinishing()
+                || power.isIgnoringBatteryOptimizations(app.getPackageName())) return;
+        prefs.edit().putBoolean("asked_battery", true).apply();
+        new AlertDialog.Builder(app).setTitle("Keep playing in the background")
+            .setMessage("To save battery, the phone may stop casting when this app is not on screen. Let it keep running?")
+            .setPositiveButton("Allow", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) {
+                    try {
+                        app.startActivity(new Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+                                Uri.parse("package:" + app.getPackageName())));
+                    } catch (ActivityNotFoundException ignored) {}
+                }
+            })
+            .setNegativeButton("Not now", null).show();
+    }
 
     @Override
     public IBinder onBind(Intent i) { return null; }
@@ -39,6 +70,9 @@ public class CastService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        prefs = getSharedPreferences("tv", MODE_PRIVATE);
+        tv = new SamsungWifi(prefs);
+        SponsorBlock.load(prefs);
         media = new MediaSession(this, "cast");
         media.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         media.setCallback(new MediaSession.Callback() {
@@ -80,7 +114,9 @@ public class CastService extends Service {
     /** The phone only has to stay awake while it is the one sending the video. */
     private void keepAwake() {
         if (wifi == null) return;
-        if (CastPanel.downloading || Playback.current instanceof Playback.Cast) {
+        // Ads can only be acted on while the phone is awake and listening.
+        boolean guarding = youtube && AdSkipper.enabled();
+        if (CastPanel.downloading || Playback.current instanceof Playback.Cast || guarding) {
             wifi.acquire();
             wake.acquire(6 * 60 * 60 * 1000L);
         } else {
@@ -96,16 +132,28 @@ public class CastService extends Service {
             ui.postDelayed(this, 2000);
             if (reading) return;
             reading = true;
-            final Playback.Player player = Playback.current;
+            if (Playback.current instanceof YouTubeRemote) youtube = true;
+            else if (Playback.current != null) youtube = false;
+            // Reconnect, so that skipping carries on after a break.
+            final boolean rejoin = youtube && AdSkipper.enabled() && ++away % 8 == 0
+                    && (Playback.current == null || ((YouTubeRemote) Playback.current).closed());
+            final Playback.Player old = Playback.current;
             net.execute(new Runnable() {
                 public void run() {
+                    Playback.Player player = old;
+                    if (rejoin) try {
+                        YouTubeRemote r = YouTubeRemote.open(tv.host());
+                        if (r != null) Playback.current = player = r;
+                    } catch (Exception ignored) {}
                     Playback.State found = null;
-                    try { if (player != null) found = player.read(); } catch (Exception ignored) {}
+                    boolean error = false;
+                    try { if (player != null) found = player.read(); } catch (Exception e) { error = true; }
                     final Playback.State state = found;
+                    final boolean failed = error;
                     ui.post(new Runnable() {
                         public void run() {
                             reading = false;
-                            update(state);
+                            update(state, failed);
                         }
                     });
                 }
@@ -113,13 +161,18 @@ public class CastService extends Service {
         }
     };
 
-    private void update(Playback.State state) {
+    private void update(Playback.State state, boolean failed) {
         if (!alive) return;
         keepAwake();
-        if (state != null && state.active) { seen = true; stopped = 0; }
+        if (state != null && state.active) { seen = true; stopped = 0; lost = 0; }
         else {
-            // Gone for half a minute: the video has ended or was closed on the TV.
-            if (seen && ++stopped >= 15 && !CastPanel.downloading) finish();
+            boolean guarding = youtube && AdSkipper.enabled();
+            // No answer is not the same as stopped: a sleeping phone or weak Wi-Fi must not end the cast.
+            // The TV has to say for two minutes that nothing is playing (ten while watching for ads),
+            // or be out of reach for five (ten).
+            boolean over = failed ? ++lost >= (guarding ? 300 : 150) : seen && ++stopped >= (guarding ? 300 : 60);
+            if (!failed) lost = 0;
+            if (over && !CastPanel.downloading) finish();
             return;
         }
         position = state.position;
@@ -195,7 +248,8 @@ public class CastService extends Service {
         Notification.Builder b = new Notification.Builder(this)
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle("Playing on TV")
-                .setContentText(Playback.current instanceof YouTubeRemote ? "YouTube" : "Keep the phone on this Wi-Fi.")
+                .setContentText(Playback.current instanceof YouTubeRemote ? (AdSkipper.enabled() ? "YouTube: watching for ads and sponsors" : "YouTube")
+                        : "Keep the phone on this Wi-Fi.")
                 .setOngoing(true)
                 .setContentIntent(PendingIntent.getActivity(this, 0,
                         new Intent(this, MainActivity.class).putExtra("player", true), 0x04000000))

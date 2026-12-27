@@ -19,6 +19,9 @@ class SamsungWifi {
     private DataInputStream in;
     private OutputStream out;
     private volatile boolean open;
+    /** When the TV was last heard from, and when the oldest unanswered check was sent. */
+    private volatile long heard, asked;
+    private volatile boolean answersChecks;
     private final BlockingQueue<JSONObject> apps = new LinkedBlockingQueue<JSONObject>();
     static final String YOUTUBE = "111299001912";
 
@@ -66,8 +69,24 @@ class SamsungWifi {
     /** Keeps an idle connection open, and notices when it has dropped. */
     void ping() {
         if (!open) return;
+        long now = System.currentTimeMillis();
+        // Writing to a dead connection seems to work, so silence is the only sign.
+        if (answersChecks && asked > heard && now - asked > 8000) { close(); return; }
+        if (asked <= heard) asked = now;
         try { frame(9, new byte[0]); }
         catch (IOException e) { close(); }
+    }
+
+    /** Asks the TV for a sign of life, and drops the connection if none comes. For after the phone has slept. */
+    boolean stillThere() {
+        if (!open) return false;
+        long sent = System.currentTimeMillis();
+        try {
+            frame(9, new byte[0]);
+            while (open && heard < sent && System.currentTimeMillis() - sent < 1500) Thread.sleep(50);
+        } catch (Exception e) { close(); }
+        if (heard < sent) close();
+        return open;
     }
 
     static void checkLocal(String ip) throws IOException {
@@ -137,6 +156,9 @@ class SamsungWifi {
             if (event.equals("ms.channel.timeOut")) throw new IOException("No one pressed Allow on the TV.");
         }
         socket.setSoTimeout(0);
+        heard = System.currentTimeMillis();
+        asked = 0;
+        answersChecks = false;
         open = true;
         final DataInputStream stream = in;
         final SSLSocket current = socket;
@@ -164,10 +186,17 @@ class SamsungWifi {
     boolean paired() { return prefs.getString("pin", null) != null; }
 
     void sendKey(String key) throws Exception {
+        boolean reused = open;
         connect();
         JSONObject p = new JSONObject();
         p.put("Cmd", "Click").put("DataOfCmd", key).put("Option", "false").put("TypeOfRemote", "SendRemoteKey");
-        send(p);
+        try { send(p); }
+        catch (IOException e) {
+            // The old connection had died: a new one gets the same press through.
+            if (!reused) throw e;
+            connect(1500, 5000);
+            send(p);
+        }
     }
 
     /** Puts text into the input box that is open on the TV. */
@@ -385,7 +414,8 @@ class SamsungWifi {
             int op = b0 & 0x0F;
             if (op == 8) throw new IOException("TV closed the connection");
             if (op == 9) { frame(10, data); continue; }
-            if (op == 10) continue;
+            heard = System.currentTimeMillis();
+            if (op == 10) { answersChecks = true; continue; }
             text.write(data);
             if ((b0 & 0x80) != 0) return text.toString("UTF-8");
         }

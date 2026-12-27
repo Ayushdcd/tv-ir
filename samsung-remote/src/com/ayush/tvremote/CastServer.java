@@ -214,10 +214,24 @@ class CastServer {
             if (head) return;
             byte[] buffer = new byte[65536];
             long left = length < 0 ? Long.MAX_VALUE : length;
-            int n;
-            while (left > 0 && (n = part.in.read(buffer, 0, (int) Math.min(buffer.length, left))) >= 0) {
-                out.write(buffer, 0, n);
-                left -= n;
+            long sent = 0;
+            int retries = 0;
+            while (left > 0) {
+                int n;
+                try { n = part.in.read(buffer, 0, (int) Math.min(buffer.length, left)); }
+                catch (IOException e) { n = -2; }
+                if (n >= 0) {
+                    out.write(buffer, 0, n);
+                    left -= n;
+                    sent += n;
+                    retries = 0;
+                    continue;
+                }
+                // A website drops a connection the TV has not read from for a while: carry on from the same place.
+                if (length < 0 || ++retries > 4) break;
+                try { part.in.close(); } catch (IOException ignored) {}
+                try { part = item.open(start + sent, end); }
+                catch (IOException e) { Thread.sleep(1000); }
             }
         } catch (Exception ignored) {
             // The TV drops the connection whenever it jumps to another place in the video.

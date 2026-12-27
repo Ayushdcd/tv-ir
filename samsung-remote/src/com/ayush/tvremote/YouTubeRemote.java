@@ -16,7 +16,10 @@ class YouTubeRemote implements Playback.Player {
     private volatile boolean closed;
     private String videoId = "", title = "", titled = "", acked = "0";
     private int playerState;
-    private String upNext = "";
+    private String upNext = "", upNextFor = "";
+    private volatile long heard = System.currentTimeMillis();
+    private final AdSkipper skipper = new AdSkipper();
+    private final java.util.List<AdSkipper.Command> pending = new java.util.ArrayList<AdSkipper.Command>();
     private double position, duration;
     private long updated, asked;
 
@@ -38,6 +41,10 @@ class YouTubeRemote implements Playback.Player {
         reader.setDaemon(true);
         reader.start();
         r.send("getNowPlaying", "");
+        r.send("getVolume", "");
+        Thread actor = new Thread() { public void run() { r.act(); } };
+        actor.setDaemon(true);
+        actor.start();
         shared = r;
         return r;
     }
@@ -46,13 +53,22 @@ class YouTubeRemote implements Playback.Player {
 
     /** Takes in messages from the TV such as [5,["onStateChange",{"currentTime":"12.5",...}]]. */
     synchronized void feed(String messages, long now) {
-        Matcher m = Pattern.compile("\\[\\s*(\\d+)\\s*,\\s*\\[\\s*\"(\\w+)\"\\s*(?:,\\s*\\{([^{}]*)\\})?").matcher(messages);
+        Matcher m = Pattern.compile("\\[\\s*(\\d+)\\s*,\\s*\\[\\s*\"(\\w+)\"\\s*(?:,\\s*\\{((?:[^{}\"]++|\"(?:[^\"\\\\]++|\\\\.)*+\")*+)\\})?").matcher(messages);
         while (m.find()) {
             acked = m.group(1);
+            if (now > 0) heard = now;
             String name = m.group(2), body = m.group(3) == null ? "" : m.group(3);
             if (name.equals("loungeScreenDisconnected")) closed = true;
+            // The first messages describe the past: learn from them, but do nothing about them.
+            if (now > 0 || !name.contains("Ad")) {
+                java.util.List<AdSkipper.Command> wanted = skipper.event(name, body, now);
+                if (now > 0) pending.addAll(wanted);
+            }
             // The video the TV's YouTube will play next by itself.
-            if (name.equals("autoplayUpNext")) upNext = value(body, "videoId");
+            if (name.equals("autoplayUpNext")) {
+                upNext = value(body, "videoId");
+                upNextFor = videoId;
+            }
             if (!name.equals("nowPlaying") && !name.equals("onStateChange")) continue;
             String id = value(body, "videoId");
             if (name.equals("nowPlaying")) {
@@ -100,14 +116,46 @@ class YouTubeRemote implements Playback.Player {
             try { name = YouTubeData.title(id); } catch (Exception ignored) {}
             synchronized (this) { titled = id; title = name; }
         }
-        if (now - asked > 15000) {
+        // The TV's side writes something at least every half minute, so long silence means a dead connection.
+        if (now - heard > 70000) {
+            closed = true;
+            throw new IOException("Lost the connection to YouTube on the TV.");
+        }
+        // Ask more often while there is nothing to show.
+        if (now - asked > (state(now).active ? 15000 : 4000)) {
             asked = now;
-            send("getNowPlaying", "");
+            try { send("getNowPlaying", ""); }
+            catch (IOException e) {
+                closed = true;
+                throw e;
+            }
         }
         return state(now);
     }
 
-    synchronized String upNext() { return upNext; }
+    /** Carries out what the skipper decides, and looks up each new video's segments. */
+    private void act() {
+        while (!closed) {
+            java.util.List<AdSkipper.Command> todo = new java.util.ArrayList<AdSkipper.Command>();
+            synchronized (this) {
+                todo.addAll(pending);
+                pending.clear();
+            }
+            todo.addAll(skipper.tick(System.currentTimeMillis()));
+            for (AdSkipper.Command c : todo)
+                try { send(c.name, c.arguments); } catch (IOException ignored) {}
+            final String id = skipper.wanted();
+            if (id.length() > 0) new Thread() {
+                public void run() {
+                    try { skipper.segments(id, SponsorBlock.segments(id)); } catch (Exception ignored) {}
+                }
+            }.start();
+            try { Thread.sleep(200); } catch (InterruptedException stop) { return; }
+        }
+    }
+
+    /** Only a suggestion made for the video now playing; an older one would be wrong. */
+    synchronized String upNext() { return upNextFor.equals(videoId) ? upNext : ""; }
 
     void next() throws Exception { send("next", ""); }
 

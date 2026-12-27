@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         ir = (ConsumerIrManager) getSystemService(CONSUMER_IR_SERVICE);
         prefs = getSharedPreferences("tv", MODE_PRIVATE);
+        SponsorBlock.load(prefs);
         tv = new SamsungWifi(prefs);
         wifi = prefs.getBoolean("wifi", false);
         casting = new CastPanel(this, prefs, tv);
@@ -336,6 +337,7 @@ public class MainActivity extends Activity {
         final Dialog[] d = new Dialog[1];
         sheetRow(content, "Set up TV", new Runnable() { public void run() { setup(); } }, d);
         sheetRow(content, "Play setup (YouTube key)", new Runnable() { public void run() { playSetup(); } }, d);
+        sheetRow(content, "YouTube ads and sponsors", new Runnable() { public void run() { skipSetup(); } }, d);
         sheetRow(content, "Routines", new Runnable() { public void run() { editRoutines(); } }, d);
         sheetRow(content, wifi ? "Switch to IR" : "Switch to Wi-Fi", new Runnable() { public void run() { toggleMode(); } }, d);
         d[0] = sheet("Settings", content);
@@ -795,6 +797,33 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void skipSetup() {
+        final String[] keys = {"sponsor", "selfpromo", "interaction", "intro", "outro"};
+        String[] names = {"Skip ads when YouTube allows it", "Mute ads", "Skip paid sponsor parts",
+                "Skip the creator's own promotions", "Skip like and subscribe reminders", "Skip intros", "Skip end cards"};
+        SponsorBlock.load(prefs);
+        final boolean[] on = new boolean[names.length];
+        on[0] = AdSkipper.skipAds;
+        on[1] = AdSkipper.muteAds;
+        for (int i = 0; i < keys.length; i++)
+            on[i + 2] = ("," + AdSkipper.categories + ",").contains("," + keys[i] + ",");
+        new AlertDialog.Builder(this).setTitle("YouTube (segments from SponsorBlock)")
+            .setMultiChoiceItems(names, on, new DialogInterface.OnMultiChoiceClickListener() {
+                public void onClick(DialogInterface d, int i, boolean checked) { on[i] = checked; }
+            })
+            .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) {
+                    StringBuilder chosen = new StringBuilder();
+                    for (int i = 0; i < keys.length; i++)
+                        if (on[i + 2]) chosen.append(chosen.length() > 0 ? "," : "").append(keys[i]);
+                    prefs.edit().putBoolean("sb_skip", on[0]).putBoolean("sb_mute", on[1])
+                            .putString("sb_categories", chosen.toString()).apply();
+                    SponsorBlock.load(prefs);
+                }
+            })
+            .setNegativeButton("Cancel", null).show();
+    }
+
     private void playSetup() {
         LinearLayout form = column();
         form.setPadding(dp(20), dp(8), dp(20), 0);
@@ -1195,6 +1224,8 @@ public class MainActivity extends Activity {
     }
 
     /** Connects quietly while the remote is open, so the first press is not slow. */
+    private int retryAfter = 3000;
+
     private final Runnable keep = new Runnable() {
         public void run() {
             if (net.isShutdown()) return;
@@ -1202,15 +1233,18 @@ public class MainActivity extends Activity {
                 public void run() {
                     // Only with a saved permission, so that nothing pops up on the TV unasked.
                     if (tv.host().length() == 0 || !tv.paired()) { status(); return; }
-                    if (tv.isOpen()) { tv.ping(); status(); return; }
-                    try { tv.connect(1500, 5000); badge(false); irUntil = 0; }
+                    if (tv.isOpen()) tv.ping();
+                    if (!tv.isOpen()) try { tv.connect(3000, 5000); }
                     catch (Exception e) {
-                        if (tv.relocate()) try { tv.connect(1500, 5000); } catch (Exception ignored) {}
-                        status();
+                        if (tv.relocate()) try { tv.connect(3000, 5000); } catch (Exception ignored) {}
                     }
+                    if (tv.isOpen()) { badge(false); irUntil = 0; }
+                    status();
                 }
             });
-            handler.postDelayed(this, 20000);
+            // Try again soon after a failure, then less often.
+            retryAfter = tv.isOpen() ? 3000 : Math.min(20000, retryAfter * 2);
+            handler.postDelayed(this, tv.isOpen() ? 10000 : retryAfter);
         }
     };
 
@@ -1218,7 +1252,12 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         handler.removeCallbacks(keep);
-        if (wifi) handler.post(keep);
+        retryAfter = 1500;
+        if (wifi) {
+            // The connection may have died while the phone slept.
+            net.execute(new Runnable() { public void run() { tv.stillThere(); } });
+            handler.post(keep);
+        }
         now.start();
     }
 

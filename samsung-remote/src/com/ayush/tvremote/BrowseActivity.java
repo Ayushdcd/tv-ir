@@ -70,6 +70,7 @@ public class BrowseActivity extends Activity {
         open = this;
         prefs = getSharedPreferences("tv", MODE_PRIVATE);
         tv = new SamsungWifi(prefs);
+        SponsorBlock.load(prefs);
         now = new NowBar(this, tv);
 
         LinearLayout root = column();
@@ -269,7 +270,7 @@ public class BrowseActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         public void run() {
                             if (!next.equals(upNext) || title.length() == 0) return;
-                            upNextButton.setText("Up next: " + title);
+                            upNextButton.setText("Autoplay next: " + title);
                             upNextButton.setVisibility(View.VISIBLE);
                         }
                     });

@@ -160,12 +160,11 @@ class NowBar {
                         if (Playback.current instanceof YouTubeRemote) Playback.current = null;
                     }
                     if (found != null && found.active) idle = 0;
-                    else if (++idle >= 15) {
+                    else if (++idle >= 5) {
                         // Every so often, see whether YouTube was started on the TV itself.
                         idle = 0;
-                        Playback.Player p = Playback.current;
-                        boolean following = p instanceof YouTubeRemote && !((YouTubeRemote) p).closed();
-                        if (!following) try {
+                        // open() keeps the connection it has unless YouTube was restarted.
+                        try {
                             YouTubeRemote r = YouTubeRemote.open(tv.host());
                             if (r != null) Playback.current = r;
                         } catch (Exception ignored) {}
